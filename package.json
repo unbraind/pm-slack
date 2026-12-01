@@ -60,7 +60,7 @@
   "devDependencies": {
     "@toon-format/toon": "4.4.0",
     "@types/node": "26.6.11",
-    "@unbrained/pm-cli": "2026.11.27",
+    "@unbrained/pm-cli": "2026.11.28",
     "pm-changelog": "2026.11.27",
     "pm-ops": "2026.11.27",
     "typescript": "7.0.2",
