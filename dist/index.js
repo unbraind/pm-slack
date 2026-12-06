@@ -1990,7 +1990,7 @@ export async function explainSlackRouting(pmRoot, input) {
 }
 export default defineExtension({
     name: "pm-slack",
-    version: "2026.12.5",
+    version: "2026.12.6",
     activate(api) {
         api.registerRenderer("toon", (ctx) => {
             const report = ctx.result;
