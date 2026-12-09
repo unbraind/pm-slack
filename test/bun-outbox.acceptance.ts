@@ -1,4 +1,6 @@
 /** Native Bun acceptance against a real non-git SDK tracker and the shipped package entry. */
+import { holdNewerRetry } from "./support/retry-race.ts";
+import { closeWebhook, listenWebhook } from "./support/webhook.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +24,7 @@ const server = http.createServer((request, response) => {
 let sends = 0;
 let harness: Awaited<ReturnType<typeof createExtensionTestHarness>> | undefined;
 try {
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  await listenWebhook(server);
   process.env.PM_SLACK_WEBHOOK = `http://127.0.0.1:${(server.address() as { port: number }).port}/fixture`;
   process.env.PM_SLACK_MIN_PRIORITY = "4";
   delete process.env.PM_SLACK_ROUTES;
@@ -66,17 +68,14 @@ try {
     assert.equal(peer.status().counts.pending, 2);
     let releaseOld!: () => void;
     const old = owner.drainCoalesced(async () => { await new Promise<void>((done) => { releaseOld = done; }); return "retry"; });
-    peer.resolve(keys[0]!, "retry", { force: true });
-    let releaseNew!: () => void;
-    let accepted = 0;
-    const newer = peer.drainCoalesced(async () => { accepted += 1; await new Promise<void>((done) => { releaseNew = done; }); return "ambiguous"; });
+    const next = holdNewerRetry(peer, keys[0]!);
     releaseOld(); await old;
     assert.equal(peer.status().counts.sending, 2);
-    releaseNew(); await newer;
+    next.release(); await next.newer;
     peer.resolve(keys[1]!, "acknowledged");
     assert.equal(peer.status().counts.ambiguous, 0);
     assert.equal(peer.status().counts.acknowledged, 5);
-    assert.equal(accepted, 1);
+    assert.equal(next.accepted(), 1);
     assert.deepEqual(peer.status().outcomes, { delivered: 3, withheld: 0, uncertain: 2 });
   } finally { peer.close(); owner.close(); }
   const migration = new SlackOutbox(pmRoot);
@@ -117,6 +116,6 @@ try {
   console.log("Native Bun acceptance: 1 recovered lifecycle + 2 coalesced events, 2 acknowledged HTTP sends; retry cleanup and stale completion preserve 1 peer group, 0 duplicates; SDK/CLI explanation agrees with 0 extra HTTP sends; 2 uncertain proofs survive operator acknowledgment; three migration ambiguity holds and five read-only command/renderer/hook lifecycles preserve crashed-attempt bytes and permissions, no git.");
 } finally {
   await harness?.deactivate();
-  await new Promise<void>((done) => server.close(() => done()));
+  await closeWebhook(server);
   rmSync(directory, { recursive: true, force: true });
 }

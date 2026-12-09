@@ -1,5 +1,7 @@
-import { testDepth } from './support/depth.ts';
 /** Offline explanations exercise real SDK history, durable SQLite evidence and configured status roles. */
+import { enabledOutbox } from "./support/outbox.ts";
+import { harness } from "./support/extension.ts";
+import { testDepth } from './support/depth.ts';
 import assert from "node:assert/strict";
 import http from "node:http";
 import test, { type TestContext } from "node:test";
@@ -9,9 +11,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { init, create, update, createHistoryEntry, appendHistoryEntry, resolveRuntimeStatusRegistry, readHistorySnapshot, readSettings, locateItem, readLocatedItem, resolveItemTypeRegistry, getActiveExtensionRegistrations } from "@unbrained/pm-cli/sdk";
 import type { ItemDocument } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import { decode } from "@toon-format/toon";
-import extension, { explainSlackRouting, SlackRoutingError, SlackOutbox, OutboxError, captureSlackOutbox, classifySlackTransition, __test__ } from "../index.ts";
+import { explainSlackRouting, SlackRoutingError, SlackOutbox, OutboxError, captureSlackOutbox, classifySlackTransition, __test__ } from "../index.ts";
 import type { SlackRoutingIdentity, SlackRoutingExplanation, OutboxEvent } from "../index.ts";
 import { validateSlackRoutingIdentity } from "../routing-explanation.ts";
 
@@ -65,8 +66,7 @@ function safe(report: SlackRoutingExplanation) {
 
 test("a suppressed event has one complete offline path with retained filters and current first-match/shadow decisions", async (t) => {
   const f = await fixture(t);
-  const box = new SlackOutbox(f.pmRoot); t.after(() => box.close());
-  box.enable({ events: ["block"], minPriority: 1 });
+  const box = enabledOutbox(t, f.pmRoot, { events: ["block"], minPriority: 1 });
   const created = await create({ title: "PRIVATE-MESSAGE", priority: 4 }, f.client);
   const snapshot = await readHistorySnapshot(join(f.pmRoot, "history", `${created.item.id}.jsonl`), created.item.id);
   const input: SlackRoutingIdentity = { item: created.item.id, event: "create", revision: snapshot.entries[0]!.after_hash };
@@ -79,8 +79,7 @@ test("a suppressed event has one complete offline path with retained filters and
   assert.deepEqual(report.path.filter((step) => step.stage === "route").map((step) => step.decision), ["no_match", "selected", "shadowed", "available"]);
   assert.deepEqual(report.path.filter((step) => step.source === "retained").map((step) => step.decision), ["withhold", "withhold"]);
   assert.deepEqual(await document(f.pmRoot, input.item), before);
-  const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  t.after(() => ext.deactivate());
+  const ext = await harness(t);
   const result = await ext.runCommand({ command: "slack explain", pmRoot: f.pmRoot, options: { ...input }, global: { json: true } });
   assert.deepEqual(result.result, report);
   const rendered = await ext.runRendererOverride({ command: "slack explain", format: "toon", result: report });
@@ -128,8 +127,7 @@ test("exact receipt identity wins over later configuration; urgent bypasses name
   const report = await explainSlackRouting(f.pmRoot, input); safe(report);
   assert.equal(report.outcome, "delivered"); assert.equal(report.attempts, 1);
   assert.equal(report.path.find((step) => step.stage === "coalescing")!.decision, "bypass");
-  const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  t.after(() => ext.deactivate());
+  const ext = await harness(t);
   assert.deepEqual(decode((await ext.runRendererOverride({ command: "slack explain", format: "toon", result: report })).rendered!), report);
   await update(f.item, { priority: 1, status: "blocked", blockedReason: "Synthetic blocker" }, f.client);
   const block = await explainSlackRouting(f.pmRoot, await f.identity("block"));
@@ -230,7 +228,7 @@ test("seeded policy operation sequences replay older SDK revisions and whitespac
 
 test("read-only receipt snapshot stays consistent at every SQL boundary of a competing delivery transition", async (t) => {
   const f = await fixture(t); const input = await f.identity();
-  const box = new SlackOutbox(f.pmRoot); t.after(() => box.close()); box.enable({ events: ["create"], minPriority: 4 });
+  const box = enabledOutbox(t, f.pmRoot, { events: ["create"], minPriority: 4 });
   const receiptKey = box.enqueue({ ...input, destination: "synthetic", payload: { text: "PRIVATE-MESSAGE" } });
   const peer = new DatabaseSync(join(f.pmRoot, "runtime", "slack-outbox", "delivery.sqlite")); t.after(() => peer.close()); peer.exec("PRAGMA busy_timeout=1");
   const originalExec = DatabaseSync.prototype.exec;
@@ -260,9 +258,11 @@ test("read-only receipt snapshot stays consistent at every SQL boundary of a com
       }
       return statement;
     };
+    /** Remove this iteration's SQLite instrumentation after completion. */
+    const restore = () => { DatabaseSync.prototype.exec = originalExec; DatabaseSync.prototype.prepare = originalPrepare; };
     let report: SlackRoutingExplanation;
     try { report = await explainSlackRouting(f.pmRoot, input); }
-    finally { DatabaseSync.prototype.exec = originalExec; DatabaseSync.prototype.prepare = originalPrepare; }
+    finally { restore(); }
     // BEGIN, settings, policy, journal discovery, pair discovery, proof snapshot, COMMIT.
     assert.equal(injected, true);
     assert.ok((report.state === "pending" && report.attempts === 0) || (report.state === "acknowledged" && report.attempts === 1));
@@ -305,7 +305,7 @@ test("foreign evidence is skipped, storage failures refuse safely, and numeric/c
 
 test("retained priority exclusion is independently diagnosable and plain receipts need no coalescing record", async (t) => {
   const f = await fixture(t);
-  const box = new SlackOutbox(f.pmRoot); t.after(() => box.close()); box.enable({ events: ["create"], minPriority: 1 });
+  const box = enabledOutbox(t, f.pmRoot, { events: ["create"], minPriority: 1 });
   const created = await create({ title: "PRIVATE-MESSAGE", priority: 2 }, f.client);
   const history = await readHistorySnapshot(join(f.pmRoot, "history", `${created.item.id}.jsonl`), created.item.id);
   const input: SlackRoutingIdentity = { item: created.item.id, event: "create", revision: history.entries[0]!.after_hash };
@@ -369,8 +369,7 @@ test("empty and unopenable outbox storage yield uncertainty or a typed refusal w
 });
 
 test("done configured as blocked captures and explains the same confirmed block event", async (t) => {
-  const f = await fixture(t); const box = new SlackOutbox(f.pmRoot); t.after(() => box.close());
-  box.enable({ events: ["create", "block", "close"], minPriority: 4 });
+  const f = await fixture(t); const box = enabledOutbox(t, f.pmRoot, { events: ["create", "block", "close"], minPriority: 4 });
   writeFileSync(join(f.pmRoot, "schema", "statuses.json"), JSON.stringify({ statuses: [
     { id: "open", roles: ["active", "default_open"] }, { id: "done", aliases: ["waiting"], roles: ["blocked"] },
     { id: "finished", roles: ["terminal", "terminal_done", "default_close"] },
@@ -390,8 +389,7 @@ test("done configured as blocked captures and explains the same confirmed block 
 });
 
 test("seeded transitions across arbitrary SDK status registries keep every captured receipt explainable", async (t) => {
-  const f = await fixture(t); const box = new SlackOutbox(f.pmRoot); t.after(() => box.close());
-  box.enable({ events: ["create", "close", "block", "cancel", "open", "start", "unblock", "reopen"], minPriority: 4 });
+  const f = await fixture(t); const box = enabledOutbox(t, f.pmRoot, { events: ["create", "close", "block", "cancel", "open", "start", "unblock", "reopen"], minPriority: 4 });
   let seed = 0xc1a551f; let capturedCount = 0; let transitions = 0;
   /** Deterministic status names/roles and transitions include literal collisions and role-less definitions. */
   const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed; };

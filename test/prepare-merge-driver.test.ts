@@ -82,6 +82,14 @@ function registeredDrivers(cwd: string): string[] {
   return config.stdout.split("\n").filter(Boolean).map((key) => key.split(".")[1]).sort();
 }
 
+/** An unusable installed dependency must be a failure rather than a silent skip. */
+function assertFailedInstaller(directory: string, hostPath: string): void {
+  const result = prepare(directory, hostPath);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /MODULE_NOT_FOUND/);
+  assert.doesNotMatch(result.stderr, /skipping merge-driver install/);
+}
+
 test("the prepare launcher is the unmodified pm-ops template", () => {
   const canonical = readFileSync(join(root, "node_modules", "pm-ops", "templates", "prepare-merge-driver.ts"), "utf8");
   assert.equal(readFileSync(launcher, "utf8"), canonical);
@@ -125,20 +133,14 @@ test("an installer killed by a signal fails the install instead of reporting suc
 test("a pm-ops directory without package.json fails instead of skipping", () => {
   const directory = checkout("broken-package", "absent");
   mkdirSync(join(directory, "node_modules", "pm-ops"), { recursive: true });
-  const result = prepare(directory, hostPath);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /MODULE_NOT_FOUND/);
-  assert.doesNotMatch(result.stderr, /skipping merge-driver install/);
+  assertFailedInstaller(directory, hostPath);
 });
 
 test("a dangling pm-ops link fails instead of skipping", () => {
   const directory = checkout("dangling-package", "absent");
   mkdirSync(join(directory, "node_modules"));
   symlinkSync(join(directory, "missing-package"), join(directory, "node_modules", "pm-ops"), process.platform === "win32" ? "junction" : "dir");
-  const result = prepare(directory, hostPath);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /MODULE_NOT_FOUND/);
-  assert.doesNotMatch(result.stderr, /skipping merge-driver install/);
+  assertFailedInstaller(directory, hostPath);
 });
 
 test("an inconclusive lookup preserves the original installer resolution failure", () => {

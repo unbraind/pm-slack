@@ -1,5 +1,6 @@
-import { testDepth } from './support/depth.ts';
 /** Exact loss accounting and real non-git SDK state, without network or SDK mocks. */
+import { listenWebhook } from "./support/webhook.ts";
+import { testDepth } from './support/depth.ts';
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -153,8 +154,7 @@ test("strict schema refuses malformed/extreme inputs and preserves previously va
 test("malformed wire payloads refuse before socket creation and before dispatch callbacks", async (t) => {
   let requests = 0, dispatches = 0;
   const server = http.createServer((_req, res) => { requests++; res.end("ok"); });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await listenWebhook(server, t);
   const address = server.address(); assert.ok(address && typeof address === "object");
   const link = `http://127.0.0.1:${address.port}/webhook`;
   await assert.rejects(__test__.postToSlackOnce(link, { text: "x", blocks: [{ type: "section" }] }, () => { dispatches++; }), refuses());

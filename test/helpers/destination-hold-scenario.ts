@@ -3,6 +3,13 @@ import assert from "node:assert/strict";
 import type { SlackOutbox } from "../../outbox.ts";
 import type { DestinationMigrationInput, DestinationMigrationReport } from "../../destination-migration.ts";
 
+/** Inspect the current outbox rows by key and assert the first uncertain attempt. */
+export function assertAmbiguousRow(box: Pick<SlackOutbox, "status">, first: string) {
+  const rows = new Map(box.status(100).rows.map((row) => [row.key, row]));
+  assert.equal(rows.get(first)!.state, "ambiguous");
+  return rows;
+}
+
 /** Only public SDK operations are needed to reproduce the destination-hold race. */
 export type DestinationHoldBox = Pick<SlackOutbox, "enqueue" | "drain" | "drainCoalesced" | "status" | "resolve">;
 
@@ -35,8 +42,7 @@ export async function assertMigrationDestinationHold(
   if (options.coalesced) await box.drainCoalesced(send, { now: 180000, budget: 100 });
   else await box.drain(send, 100);
   assert.deepEqual(destinations, [options.target], "a migration into a held destination must never authorize a second send in the same drain");
-  const rows = new Map(box.status(100).rows.map((row) => [row.key, row]));
-  assert.equal(rows.get(first)!.state, "ambiguous");
+  const rows = assertAmbiguousRow(box, first);
   assert.equal(rows.get(first)!.attempts, 1); assert.equal(rows.get(first)!.outcome, "uncertain");
   for (const key of [moving, stable]) {
     assert.equal(rows.get(key)!.state, "pending");

@@ -1,5 +1,6 @@
-import { testTime } from './support/depth.ts';
 /** Valid maximum-domain payloads must complete within a bounded child lifetime, through SDK and CLI outputs. */
+import { densePayloadInput } from "./helpers/payload-scale-scenario.ts";
+import { testTime } from './support/depth.ts';
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -22,7 +23,7 @@ console.log(JSON.stringify(assertPayloadScale(compileSlackPayload,validateSlackW
   t.diagnostic(`Five adversarial SDK shapes including 50,000 fields completed in ${Math.round(performance.now() - started)} ms.`);
   const directory = mkdtempSync(join(tmpdir(), "slack-dense-cli-")); t.after(() => rmSync(directory, { recursive: true, force: true }));
   const input = join(directory, "source.json");
-  writeFileSync(input, JSON.stringify({ item: "scale", link: "https://example.com/scale", preserve: [], payload: { text: "fallback", blocks: Array.from({ length: 200 }, () => ({ type: "section", fields: Array.from({ length: 100 }, () => ({ type: "mrkdwn", text: "x" })) })) } }));
+  writeFileSync(input, densePayloadInput("scale", "https://example.com/scale"));
   const harness = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] }); t.after(() => harness.deactivate());
   const response = await harness.runCommand({ command: "slack compile", pmRoot: join(directory, ".agents/pm"), options: { input }, global: { json: true } });
   const result = response.result as { ok: boolean; total_losses: number; losses: unknown[] };

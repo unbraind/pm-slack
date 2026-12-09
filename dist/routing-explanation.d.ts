@@ -1,4 +1,5 @@
 /** Public contracts and the single strict request boundary for offline routing diagnosis. */
+import type { HistoryEntry } from "@unbrained/pm-cli/sdk";
 import type { SlackDeliveryEvidence, SlackDeliveryOutcome } from "./delivery-evidence.ts";
 import type { OutboxEvent, OutboxState } from "./outbox.ts";
 /** Exact committed event identity; revisions prevent conflating repeated transitions. */
@@ -70,4 +71,8 @@ export declare class SlackRoutingError extends Error {
 export declare function validateSlackRoutingIdentity(input: unknown): asserts input is SlackRoutingIdentity;
 /** Render only the fixed diagnostic schema; JSON quoting preserves TOON scalar boundaries. */
 export declare function slackRoutingToon(report: SlackRoutingExplanation): string;
+/** Read the first status update from either supported history patch format. */
+export declare function historyPatchStatus(entry: HistoryEntry): string | undefined;
+/** A creation is always a candidate; other entries need a changed status. */
+export declare function historyStatusChanged(entry: HistoryEntry, status: string | undefined, previous: string | undefined): boolean;
 //# sourceMappingURL=routing-explanation.d.ts.map

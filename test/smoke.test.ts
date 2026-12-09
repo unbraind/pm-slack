@@ -1,29 +1,9 @@
+import { harness } from "./support/extension.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 
-import extension, { isSlackOfflineCommand, isSlackPostingCommand } from "../index.ts";
-
-/**
- * Activate pm-slack through pm's real host engine with the manifest's declared
- * capabilities.
- *
- * This deliberately replaces the hand-rolled `api` doubles these tests used to
- * build. A double accepts every registration unconditionally, so it cannot
- * observe host-side rejection — which is how `--json` flags that shadow a
- * host-owned global stayed green in CI while `slack notify`, `slack test`, and
- * `slack digest` failed to register against a real pm host. The harness runs the
- * same validation the CLI runs, so an invalid registration fails the suite here.
- */
-async function harness() {
-  const created = await createExtensionTestHarness(extension, {
-    name: "pm-slack",
-    capabilities: ["commands", "hooks", "schema", "preflight", "renderers"],
-  });
-  assert.deepEqual(created.activation.failed, [], "activation must not fail");
-  return created;
-}
+import { isSlackOfflineCommand, isSlackPostingCommand } from "../index.ts";
 
 test("extension activates cleanly against the real pm host", async () => {
   const ext = await harness();

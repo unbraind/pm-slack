@@ -30,3 +30,10 @@ test("npm bugs points to the package issue tracker", () => {
     "url": "https://github.com/unbraind/pm-slack/issues"
   });
 });
+
+test("release check runs both canonical quality launchers before building", () => {
+  const scripts = packageJson.scripts as Record<string, string>;
+  assert.equal(scripts.lint, "node scripts/lint.ts");
+  assert.equal(scripts.duplication, "node scripts/duplication-gate.ts");
+  assert.match(scripts["release:check"], /^npm run typecheck && npm run lint && npm run duplication && npm run build\b/);
+});

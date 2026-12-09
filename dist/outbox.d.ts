@@ -244,6 +244,8 @@ export declare class SlackOutbox {
     private dispatch;
     /** Always close a cleanly exiting sender, including retired senders and thrown transport errors. */
     private sendAttempt;
+    /** Preserve terminal evidence on finalization failure and propagate that failure to the drain. */
+    private finishAttempt;
     /** Recover only dead owners; a live retired sender retains the right to record its actual result. */
     private recoverAttempts;
     /** Append exactly one terminal fact; repeated cleanup cannot replace an earlier fact. */

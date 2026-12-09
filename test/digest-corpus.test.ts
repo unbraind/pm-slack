@@ -1,4 +1,6 @@
 /** Real SDK tracker regressions for complete, observational Slack digests. */
+import { harness as activateSlack } from "./support/extension.ts";
+import { listenWebhook } from "./support/webhook.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,11 +9,9 @@ import http from "node:http";
 import type { Server } from "node:http";
 import test, { type TestContext } from "node:test";
 import { close, create, init, schemaAddType } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension from "../index.ts";
 
 /** Extension harness returned by `createExtensionTestHarness`, deactivated at teardown. */
-type ExtensionHarness = Awaited<ReturnType<typeof createExtensionTestHarness>>;
+type ExtensionHarness = Awaited<ReturnType<typeof activateSlack>>;
 
 /** Disposable resources for one corpus test, torn down by the fixture hook. */
 interface CorpusFixture {
@@ -92,20 +92,35 @@ function createCorpusFixture(context: TestContext, prefix: string): CorpusFixtur
   };
 }
 
+/** Activate the real host and initialize the corpus tracker with guaranteed teardown. */
+async function activateCorpus(fixture: CorpusFixture) {
+  const pmRoot = join(fixture.directory, ".agents", "pm");
+  const client = { pmRoot, cwd: fixture.directory, noExtensions: true };
+  const harness = await activateSlack();
+  fixture.trackHarness(harness);
+  await init("slack", { defaults: true, agentGuidance: "skip" }, client);
+  return { harness, client, pmRoot };
+}
+
+/** Run a one-day observational digest with common preview options. */
+function previewCorpus(harness: ExtensionHarness, pmRoot: string) {
+  return harness.runCommand({ command: "slack digest", pmRoot, options: { "dry-run": true, days: "1" }, global: { json: true } });
+}
+
+/** Deliberately corrupt a document in a disposable tracker. */
+function writeCorruptTask(pmRoot: string): void {
+  writeFileSync(join(pmRoot, "tasks", "broken.toon"), "not a valid item document");
+}
+
 /** Directory created by the setup-failure regression test; checked once its hooks ran. */
 let setupFailureDirectory: string | undefined;
 
 test("digest includes configured custom types and decodes escaped titles through the SDK", async (t) => {
   const fixture = createCorpusFixture(t, "pm-slack-corpus-");
-  const pmRoot = join(fixture.directory, ".agents", "pm");
-  const client = { pmRoot, cwd: fixture.directory, noExtensions: true };
-  const harness = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  fixture.trackHarness(harness);
-  await init("slack", { defaults: true, agentGuidance: "skip" }, client);
+  const { pmRoot, client, harness } = await activateCorpus(fixture);
   await schemaAddType("Maintenance", { folder: "maintenance" }, client);
   await create({ type: "Maintenance", title: "Escaped\nline and \\\"quote" }, client);
-  const response = await harness.runCommand({ command: "slack digest", pmRoot,
-    options: { "dry-run": true, days: "1" }, global: { json: true } });
+  const response = await previewCorpus(harness, pmRoot);
   const result = response.result as { total: number; counts: { created: number }; payload: { text: string } };
   assert.equal(result.total, 1);
   assert.equal(result.counts.created, 1);
@@ -114,17 +129,12 @@ test("digest includes configured custom types and decodes escaped titles through
 
 test("digest includes every terminal and active item in a multi-item corpus", async (t) => {
   const fixture = createCorpusFixture(t, "pm-slack-complete-");
-  const pmRoot = join(fixture.directory, ".agents", "pm");
-  const client = { pmRoot, cwd: fixture.directory, noExtensions: true };
-  const harness = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  fixture.trackHarness(harness);
-  await init("slack", { defaults: true, agentGuidance: "skip" }, client);
+  const { pmRoot, client, harness } = await activateCorpus(fixture);
   for (let index = 0; index < 12; index += 1) {
     const created = await create({ title: `Synthetic digest task ${index}` }, client);
     if (index === 0) await close(created.item.id, "Synthetic completion", {}, client);
   }
-  const response = await harness.runCommand({ command: "slack digest", pmRoot,
-    options: { "dry-run": true, days: "1" }, global: { json: true } });
+  const response = await previewCorpus(harness, pmRoot);
   const result = response.result as { total: number; counts: { created: number; closed: number } };
   assert.deepEqual(result.counts, { created: 12, closed: 1, blocked: 0, in_progress: 0 });
   assert.equal(result.total, 13, "status updates and creations retain existing bucket semantics");
@@ -132,15 +142,12 @@ test("digest includes every terminal and active item in a multi-item corpus", as
 
 test("malformed records refuse a real post before contacting the localhost webhook", async (t) => {
   const fixture = createCorpusFixture(t, "pm-slack-no-post-");
-  const pmRoot = join(fixture.directory, ".agents", "pm");
   let requests = 0;
   const server = http.createServer((_request, response) => { requests += 1; response.end("ok"); });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await listenWebhook(server);
   fixture.trackServer(server);
-  const harness = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  fixture.trackHarness(harness);
-  await init("slack", { defaults: true, agentGuidance: "skip" }, { pmRoot, cwd: fixture.directory, noExtensions: true });
-  writeFileSync(join(pmRoot, "tasks", "broken.toon"), "not a valid item document");
+  const { pmRoot, harness } = await activateCorpus(fixture);
+  writeCorruptTask(pmRoot);
   const address = server.address();
   assert.ok(address && typeof address === "object");
   await assert.rejects(harness.runCommand({ command: "slack digest", pmRoot,
@@ -150,12 +157,9 @@ test("malformed records refuse a real post before contacting the localhost webho
 
 test("digest refuses malformed tracker records instead of previewing an incomplete corpus", async (t) => {
   const fixture = createCorpusFixture(t, "pm-slack-corrupt-");
-  const pmRoot = join(fixture.directory, ".agents", "pm");
-  const harness = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  fixture.trackHarness(harness);
-  await init("slack", { defaults: true, agentGuidance: "skip" }, { pmRoot, cwd: fixture.directory, noExtensions: true });
+  const { pmRoot, harness } = await activateCorpus(fixture);
   // Deliberate corruption of an isolated fixture tests the unsafe read boundary.
-  writeFileSync(join(pmRoot, "tasks", "broken.toon"), "not a valid item document");
+  writeCorruptTask(pmRoot);
   await assert.rejects(harness.runCommand({ command: "slack digest", pmRoot,
     options: { "dry-run": true }, global: { json: true } }), (error: unknown) => {
     assert.match(String((error as { message?: unknown }).message), /complete|read|unreadable/i);
@@ -225,7 +229,7 @@ test("corpus teardown still deletes the directory when server close rejects", as
 
 test("slack digest command comment describes the public SDK read", () => {
   const source = readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8");
-  const start = source.indexOf("command \u2014 \`pm slack digest\`");
+  const start = source.indexOf("command \u2014 `pm slack digest`");
   const end = source.indexOf('name: "slack digest"', start);
   assert.ok(start >= 0 && end > start, "the digest command block comment must exist");
   const block = source.slice(start, end);

@@ -1,5 +1,8 @@
-import { testTime } from './support/depth.ts';
 /** Real non-git trackers and real child-process crashes exercise durable Slack delivery. */
+import { isolateGit } from "./support/environment.ts";
+import { afterCtx, assertDrainRefusal, drainCommand, harness } from "./support/extension.ts";
+import { closeWebhook, listenWebhook } from "./support/webhook.ts";
+import { testTime } from './support/depth.ts';
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,22 +13,14 @@ import { DatabaseSync } from "node:sqlite";
 import { decode } from "@toon-format/toon";
 import test, { type TestContext } from "node:test";
 import { init, create, update, close, notes } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension, { captureSlackOutbox, SlackOutbox, OutboxError, slackDestination, __test__ } from "../index.ts";
+import { captureSlackOutbox, SlackOutbox, OutboxError, slackDestination, __test__ } from "../index.ts";
 import type { OutboxIntent, OutboxReport } from "../index.ts";
 
 /** Create a real tracker outside git and clean up after the owning test. */
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "slack-outbox-"));
   const pmRoot = join(directory, ".agents", "pm");
-  const savedPath = process.env.PATH;
-  const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
-  process.env.PATH = directory;
-  process.env.GIT_CEILING_DIRECTORIES = tmpdir();
-  t.after(() => {
-    if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
-    if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
-  });
+  t.after(isolateGit(directory, tmpdir()));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const client = { pmRoot, cwd: directory, noExtensions: true };
   await init("outbox", { defaults: true, agentGuidance: "skip" }, client);
@@ -42,6 +37,38 @@ function environment(t: TestContext, webhook = "http://127.0.0.1:1/webhook") {
   process.env.PM_SLACK_MIN_PRIORITY = "4";
 }
 
+/** Attach a recording localhost webhook before initializing the isolated tracker. */
+async function webhookFixture(t: TestContext, onRequest: http.RequestListener) {
+  const webhook = await listen(t, onRequest);
+  environment(t, webhook);
+  return { ...await fixture(t), webhook };
+}
+
+/** Record each successful loopback post without sharing a counter between fixtures. */
+async function countingFixture(t: TestContext) {
+  let sends = 0;
+  const tracker = await webhookFixture(t, (_request, response) => { sends += 1; response.end("ok"); });
+  return { ...tracker, sends: () => sends };
+}
+
+/** Run a child sender until it exits without closing its live receipt. */
+function crashSender(directory: string, source: string, args: string[]): Promise<number | null> {
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", source, ...args], {
+      cwd: directory, env: { ...process.env, PATH: directory, GIT_CEILING_DIRECTORIES: tmpdir() }, stdio: "pipe",
+    });
+    child.on("error", reject);
+    child.on("exit", done);
+  });
+}
+
+/** Dispatch the real create hook for an SDK-created test item. */
+async function createAndNotify(ext: Awaited<ReturnType<typeof harness>>, client: Awaited<ReturnType<typeof fixture>>["client"], title: string) {
+  const created = await create({ title, priority: 1 }, client);
+  await ext.runHook({ kind: "after_command", context: afterCtx({ command: "create", pm_root: client.pmRoot, result: created }) });
+  return created;
+}
+
 /** Snapshot the test's explicit recovery filters when enabling its real local outbox. */
 function enableRecovery(box: SlackOutbox): string {
   return box.enable({ events: [...__test__.parseEvents(process.env.PM_SLACK_EVENTS)], minPriority: __test__.loadConfig()?.minPriority ?? 1 });
@@ -55,13 +82,6 @@ function intent(revision = "revision-1"): OutboxIntent {
 /** Match a typed refusal and ensure its safe remedy survives the public error surface. */
 function refusal(code: string) {
   return (error: unknown) => error instanceof OutboxError && error.code === code && error.exitCode === 2 && error.remedy.length > 0;
-}
-
-/** Register the real extension with the SDK harness. */
-async function harness(t: TestContext) {
-  const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  t.after(() => ext.deactivate());
-  return ext;
 }
 
 test("durable intents deduplicate across handles, refuse conflicts and expose bounded credential-free receipts", async (t) => {
@@ -149,20 +169,14 @@ test("a real process crash after remote acceptance remains sending and cannot re
   const { pmRoot, directory } = await fixture(t);
   let accepted = 0;
   const server = http.createServer((request, response) => { request.resume(); request.on("end", () => { accepted += 1; response.end("ok"); }); });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  await listenWebhook(server, t);
   const webhook = `http://127.0.0.1:${(server.address() as { port: number }).port}/fixture`;
   const box = new SlackOutbox(pmRoot);
   enableRecovery(box);
   const key = box.enqueue({ ...intent(), destination: slackDestination(webhook) });
   box.close();
   const moduleUrl = new URL("../outbox.ts", import.meta.url).href;
-  const exit = await new Promise<number | null>((done, reject) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-e", `import {SlackOutbox} from ${JSON.stringify(moduleUrl)}; const box=new SlackOutbox(process.argv[1]); await box.drain(async(_destination,payload)=>{await fetch(process.argv[2],{method:'POST',body:JSON.stringify(payload)});process.exit(73);});`, pmRoot, webhook], {
-      cwd: directory, env: { ...process.env, PATH: directory, GIT_CEILING_DIRECTORIES: tmpdir() }, stdio: "pipe",
-    });
-    child.on("error", reject); child.on("exit", done);
-  });
+  const exit = await crashSender(directory, `import {SlackOutbox} from ${JSON.stringify(moduleUrl)}; const box=new SlackOutbox(process.argv[1]); await box.drain(async(_destination,payload)=>{await fetch(process.argv[2],{method:'POST',body:JSON.stringify(payload)});process.exit(73);});`, [pmRoot, webhook]);
   assert.equal(exit, 73);
   assert.equal(accepted, 1);
   const restarted = new SlackOutbox(pmRoot);
@@ -182,8 +196,7 @@ test("concurrent process drains acknowledge one local HTTP send after restarting
   const { pmRoot, directory } = await fixture(t);
   let sends = 0;
   const server = http.createServer((_req, res) => { sends += 1; res.end("ok"); });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  await listenWebhook(server, t);
   const address = server.address() as { port: number };
   const webhook = `http://127.0.0.1:${address.port}/webhook`;
   const box = new SlackOutbox(pmRoot);
@@ -232,11 +245,7 @@ test("SDK recovery captures committed changes whose hook never ran, with stable 
 test("CLI enable, drain, status and resolution use bounded structured receipts and refuse invalid inputs", async (t) => {
   let code = 200;
   let sends = 0;
-  const server = http.createServer((_req, response) => { sends += 1; response.writeHead(code); response.end("fixture"); });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => new Promise<void>((done) => server.close(() => done())));
-  environment(t, `http://127.0.0.1:${(server.address() as { port: number }).port}/webhook`);
-  const { pmRoot, client } = await fixture(t);
+  const { pmRoot, client, webhook } = await webhookFixture(t, (_req, response) => { sends += 1; response.writeHead(code); response.end("fixture"); });
   const ext = await harness(t);
   const command = async (options: Record<string, unknown> = {}) => {
     const response = await ext.runCommand({ command: "slack outbox", pmRoot, options, global: { json: true } });
@@ -255,14 +264,12 @@ test("CLI enable, drain, status and resolution use bounded structured receipts a
   }
   delete process.env.PM_SLACK_WEBHOOK;
   await assert.rejects(command({ action: "enable" }), refusal("destination_changed"));
-  process.env.PM_SLACK_WEBHOOK = `http://127.0.0.1:${(server.address() as { port: number }).port}/webhook`;
-  const validWebhook = process.env.PM_SLACK_WEBHOOK;
+  const validWebhook = webhook;
   process.env.PM_SLACK_WEBHOOK = "ftp://invalid.example/webhook";
   await assert.rejects(command({ action: "enable" }), refusal("invalid_input"));
   process.env.PM_SLACK_WEBHOOK = validWebhook;
   await command({ action: "enable" });
-  const created = await create({ title: "Lifecycle delivery", priority: 1 }, client);
-  await ext.runHook({ kind: "after_command", context: { command: "create", args: [], pm_root: pmRoot, ok: true, result: created } });
+  await createAndNotify(ext, client, "Lifecycle delivery");
   assert.equal((await command({ action: "drain" })).counts.acknowledged, 1);
   assert.equal(sends, 1);
   await ext.runHook({ kind: "after_command", context: { command: "list", args: [], pm_root: pmRoot, ok: true } });
@@ -286,11 +293,7 @@ test("CLI enable, drain, status and resolution use bounded structured receipts a
 
 test("pre-request route refusals preserve pending receipts and attempts until configuration is repaired", async (t) => {
   let sends = 0;
-  const server = http.createServer((_req, response) => { sends += 1; response.end("ok"); });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => new Promise<void>((done) => server.close(() => done())));
-  environment(t, `http://127.0.0.1:${(server.address() as { port: number }).port}/webhook`);
-  const { pmRoot, client } = await fixture(t);
+  const { pmRoot, client } = await webhookFixture(t, (_req, response) => { sends += 1; response.end("ok"); });
   const box = new SlackOutbox(pmRoot);
   t.after(() => box.close());
   enableRecovery(box);
@@ -302,15 +305,14 @@ test("pre-request route refusals preserve pending receipts and attempts until co
   const ext = await harness(t);
   process.env.PM_SLACK_ROUTES = JSON.stringify([{ match: "close", webhook: "ftp://invalid.example/webhook" }]);
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await ext.runCommand({ command: "slack outbox", pmRoot, options: { action: "drain" }, global: { json: true } });
-    assert.equal(response.exitCode, 2);
-    assert.equal(response.errorCode, "invalid_input");
+    const response = await drainCommand(ext, pmRoot);
+    assertDrainRefusal(response, "invalid_input");
     assert.deepEqual(box.status().rows, [original], "pre-request refusals must preserve the pending receipt and zero attempts");
     assert.equal(sends, 0, "invalid unrelated routing must refuse before any HTTP request");
   }
   delete process.env.PM_SLACK_ROUTES;
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await ext.runCommand({ command: "slack outbox", pmRoot, options: { action: "drain" }, global: { json: true } });
+    const response = await drainCommand(ext, pmRoot);
     assert.equal(response.exitCode ?? 0, 0);
     assert.deepEqual(box.status().rows.map((row) => ({ ...row })), [{ ...original, state: "acknowledged", attempts: 1, outcome: "delivered" }]);
     assert.equal(sends, 1, "repairing routing must acknowledge exactly one send without manual reconciliation");
@@ -453,8 +455,7 @@ test("a transient DNS failure remains retryable through the real HTTP client", a
 /** Open a localhost sink and return its webhook URL. */
 async function listen(t: TestContext, onRequest: http.RequestListener): Promise<string> {
   const server = http.createServer(onRequest);
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  await listenWebhook(server, t);
   return `http://127.0.0.1:${(server.address() as { port: number }).port}/webhook`;
 }
 
@@ -493,9 +494,9 @@ test("pre-request transport codes stay pending and response text cannot force a 
     return true;
   });
   const refused = http.createServer();
-  await new Promise<void>((done) => refused.listen(0, "127.0.0.1", done));
+  await listenWebhook(refused);
   const refusedUrl = `http://127.0.0.1:${(refused.address() as { port: number }).port}/webhook`;
-  await new Promise<void>((done) => refused.close(() => done()));
+  await closeWebhook(refused);
   await assert.rejects(postToSlackOnce(refusedUrl, { text: "probe" }), (error: unknown) => {
     assert.equal(causeCode(error), "ECONNREFUSED");
     return true;
@@ -607,9 +608,9 @@ test("the published SDK example exits nonzero when it catches an outbox refusal"
 test("the published SDK example keeps a connection refused before transmission pending", async (t) => {
   const { directory, pmRoot } = await fixture(t);
   const refused = http.createServer();
-  await new Promise<void>((done) => refused.listen(0, "127.0.0.1", done));
+  await listenWebhook(refused);
   const webhook = `http://127.0.0.1:${(refused.address() as { port: number }).port}/webhook`;
-  await new Promise<void>((done) => refused.close(() => done()));
+  await closeWebhook(refused);
   const box = new SlackOutbox(pmRoot);
   enableRecovery(box);
   box.enqueue({ ...intent("example-refused"), destination: slackDestination(webhook) });
@@ -722,19 +723,16 @@ test("ambiguous outcomes hold later rows for the same destination but allow anot
 });
 
 test("outbox hooks never drain on reads and attempt at most one send per lifecycle command", async (t) => {
-  let sends = 0;
-  const webhook = await listen(t, (_request, response) => { sends += 1; response.end("ok"); });
-  environment(t, webhook);
-  const { pmRoot, client } = await fixture(t);
+  const { pmRoot, client, sends, webhook } = await countingFixture(t);
   const box = new SlackOutbox(pmRoot); enableRecovery(box);
   t.after(() => box.close());
   for (let index = 0; index < 20; index += 1) box.enqueue({ ...intent(`hook-${index}`), destination: slackDestination(webhook) });
   const created = await create({ title: "Read must not send", priority: 1 }, client);
   const ext = await harness(t);
   await ext.runHook({ kind: "after_command", context: { command: "get", args: [], pm_root: pmRoot, ok: true, result: created } });
-  assert.equal(sends, 0, "reading an item must never drain an outage backlog");
+  assert.equal(sends(), 0, "reading an item must never drain an outage backlog");
   await ext.runHook({ kind: "after_command", context: { command: "create", args: [], pm_root: pmRoot, ok: true, result: created } });
-  assert.equal(sends, 1, "a lifecycle hook must not spend twenty transport timeouts draining the backlog");
+  assert.equal(sends(), 1, "a lifecycle hook must not spend twenty transport timeouts draining the backlog");
   assert.equal(box.status(100).counts.acknowledged, 1);
   assert.equal(box.status(100).counts.pending, 20);
 });
@@ -761,10 +759,7 @@ test("reused sender PIDs require explicit force reconciliation through both SDK 
 });
 
 test("corrupt item history is isolated while healthy queued receipts drain with a visible partial refusal", async (t) => {
-  let sends = 0;
-  const webhook = await listen(t, (_request, response) => { sends += 1; response.end("ok"); });
-  environment(t, webhook);
-  const { pmRoot, client } = await fixture(t);
+  const { pmRoot, client, sends, webhook } = await countingFixture(t);
   const ext = await harness(t);
   await ext.runCommand({ command: "slack outbox", pmRoot, options: { action: "enable" } });
   const box = new SlackOutbox(pmRoot);
@@ -782,7 +777,7 @@ test("corrupt item history is isolated while healthy queued receipts drain with 
   const report = result.result as OutboxReport & { recovered: { failed: number } };
   assert.equal(report.recovered.failed, 1);
   assert.equal(report.counts.acknowledged, 2);
-  assert.equal(sends, 2, "healthy queued and recovered receipts must drain despite an unrelated corrupt file");
+  assert.equal(sends(), 2, "healthy queued and recovered receipts must drain despite an unrelated corrupt file");
   assert.equal(report.rows.some((row) => row.item === bad.item.id), false);
   assert.equal(report.rows.some((row) => row.item === good.item.id), true);
   const output = await ext.runRendererOverride({ command: "slack outbox", format: "toon", result: result.result });
@@ -793,34 +788,30 @@ test("corrupt item history is isolated while healthy queued receipts drain with 
   writeFileSync(historyFile, original);
   const repaired = await ext.runCommand({ command: "slack outbox", pmRoot, options: { action: "drain" } });
   assert.equal(repaired.exitCode ?? 0, 0);
-  assert.equal(sends, 3, "repairing the history must not duplicate previously acknowledged messages");
+  assert.equal(sends(), 3, "repairing the history must not duplicate previously acknowledged messages");
 });
 
 test("queued receipts drain when history recovery has no readable root or no saved filters", async (t) => {
-  let sends = 0;
-  const webhook = await listen(t, (_request, response) => { sends += 1; response.end("ok"); });
-  environment(t, webhook);
-  const { pmRoot, client } = await fixture(t);
+  const { pmRoot, client, sends, webhook } = await countingFixture(t);
   const box = new SlackOutbox(pmRoot); box.enable();
   t.after(() => box.close());
   assert.throws(() => box.recoveryPolicies(), refusal("history_unavailable"));
   box.enqueue({ ...intent("legacy-queue"), destination: slackDestination(webhook) });
   const ext = await harness(t);
-  const created = await create({ title: "Legacy recovery needs configuration", priority: 1 }, client);
-  await ext.runHook({ kind: "after_command", context: { command: "create", args: [], pm_root: pmRoot, ok: true, result: created } });
-  assert.equal(sends, 1, "a missing recovery snapshot must not block existing verified receipts in hooks");
+  const created = await createAndNotify(ext, client, "Legacy recovery needs configuration");
+  assert.equal(sends(), 1, "a missing recovery snapshot must not block existing verified receipts in hooks");
   delete process.env.PM_SLACK_WEBHOOK;
   const missingConfig = await ext.runCommand({ command: "slack outbox", pmRoot, options: { action: "drain" }, global: { json: true } });
   assert.equal(missingConfig.errorCode, "destination_changed");
   await ext.runHook({ kind: "after_command", context: { command: "create", args: [], pm_root: pmRoot, ok: true, result: created } });
-  assert.equal(sends, 1);
+  assert.equal(sends(), 1);
   process.env.PM_SLACK_WEBHOOK = webhook;
   box.configureRecovery({ events: ["create"], minPriority: 1 });
   box.enqueue({ ...intent("history-root-missing"), destination: slackDestination(webhook) });
   rmSync(join(pmRoot, "history"), { recursive: true });
   const result = await ext.runCommand({ command: "slack outbox", pmRoot, options: { action: "drain" }, global: { json: true } });
   assert.equal(result.errorCode, "history_unavailable");
-  assert.equal(sends, 2);
+  assert.equal(sends(), 2);
   assert.equal(box.status().counts.acknowledged, 2);
 });
 
@@ -909,7 +900,7 @@ test("the published SDK example drains verified receipts while reporting incompl
 
 test("the published SDK example holds redirects as ambiguous even when the target refuses connection", async (t) => {
   const refused = http.createServer();
-  await new Promise<void>((done) => refused.listen(0, "127.0.0.1", done));
+  await listenWebhook(refused);
   const target = `http://127.0.0.1:${(refused.address() as { port: number }).port}/redirected`;
   let sends = 0;
   const webhook = await listen(t, (_request, response) => {
@@ -918,7 +909,7 @@ test("the published SDK example holds redirects as ambiguous even when the targe
     response.end();
   });
   // Reserve the target until the source binds, so ephemeral port reuse cannot turn this into a redirect loop.
-  await new Promise<void>((done) => refused.close(() => done()));
+  await closeWebhook(refused);
   const { directory, pmRoot } = await fixture(t);
   const box = new SlackOutbox(pmRoot); enableRecovery(box);
   box.enqueue({ ...intent("example-redirect"), destination: slackDestination(webhook) });
@@ -1010,12 +1001,7 @@ test("atomic enable survives process death between opt-in and policy without par
     const box=new SlackOutbox(process.argv[1]);
     box.saveRecoveryPolicy=()=>process.exit(73);
     box.enable({events:['create'],minPriority:4});`;
-  const code = await new Promise<number | null>((done, reject) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-e", source, pmRoot], {
-      cwd: directory, env: { ...process.env, PATH: directory, GIT_CEILING_DIRECTORIES: tmpdir() }, stdio: "pipe",
-    });
-    child.on("error", reject); child.on("exit", done);
-  });
+  const code = await crashSender(directory, source, [pmRoot]);
   assert.equal(code, 73);
   const restarted = new SlackOutbox(pmRoot);
   t.after(() => restarted.close());
