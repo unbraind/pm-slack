@@ -615,10 +615,15 @@ export class SlackOutbox {
       const dispatched = !!this.db.prepare("SELECT 1 FROM delivery_request_dispatched WHERE token=?").get(token);
       state = confirmed ? "acknowledged" : dispatched ? "ambiguous" : refusal ? refusal.code === "destination_changed" ? "refused" : "pending" : "ambiguous";
     } finally {
-      try { this.finish(token, state); }
-      catch (error) { this.recordTerminal(token, state); throw error; }
+      this.finishAttempt(token, state);
     }
     return { state, ...(refusal ? { refusal } : {}) };
+  }
+
+  /** Preserve terminal evidence on finalization failure and propagate that failure to the drain. */
+  private finishAttempt(token: string, state: OutboxState): void {
+    try { this.finish(token, state); }
+    catch (error) { this.recordTerminal(token, state); throw error; }
   }
 
   /** Recover only dead owners; a live retired sender retains the right to record its actual result. */

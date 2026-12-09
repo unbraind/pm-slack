@@ -1,5 +1,9 @@
-import { testDepth } from './support/depth.ts';
 /** Real transport/SQLite lifecycles retain delivery uncertainty independently of operator scheduling. */
+import { boundaries } from "./support/outbox.ts";
+import { harness } from "./support/extension.ts";
+import { isolateSlackEnvironment } from "./support/environment.ts";
+import { closeWebhook, listenWebhook } from "./support/webhook.ts";
+import { testDepth } from './support/depth.ts';
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -9,9 +13,8 @@ import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { init, create, readHistorySnapshot } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import { decode } from "@toon-format/toon";
-import extension, { SlackOutbox, OutboxError, explainSlackRouting, deriveSlackDeliveryOutcome, slackDestination, __test__ } from "../index.ts";
+import { SlackOutbox, OutboxError, explainSlackRouting, deriveSlackDeliveryOutcome, slackDestination, __test__ } from "../index.ts";
 import type { OutboxOutcome, SlackRoutingIdentity, SlackRoutingExplanation, OutboxReport, CoalescingReport, SlackDeliveryEvidence, OutboxSendContext } from "../index.ts";
 
 type Mode = "ack" | "reject" | "rate" | "timeout" | "before" | "after" | "server_error" | "crash" | "refusal" | "never" | "redirect";
@@ -21,10 +24,7 @@ type Call = { accepted: boolean; confirmed: boolean; couldAcceptWithoutConfirmat
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "slack-proof-"));
   const pmRoot = join(directory, ".agents", "pm");
-  const keys = [...Object.keys(process.env).filter((key) => key.startsWith("PM_SLACK_")), "PATH", "GIT_CEILING_DIRECTORIES"];
-  const saved = { ...process.env };
-  keys.forEach((key) => { delete process.env[key]; });
-  process.env.PATH = directory; process.env.GIT_CEILING_DIRECTORIES = tmpdir();
+  const restoreEnvironment = isolateSlackEnvironment(directory, tmpdir());
   const client = { cwd: directory, pmRoot, noExtensions: true };
   await init("proof", { defaults: true, agentGuidance: "skip" }, client);
   let mode: Mode = "ack";
@@ -47,7 +47,7 @@ async function fixture(t: TestContext) {
       response.end("synthetic");
     });
   });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  await listenWebhook(server);
   const webhook = `http://127.0.0.1:${(server.address() as { port: number }).port}/synthetic`;
   process.env.PM_SLACK_WEBHOOK = webhook; process.env.PM_SLACK_MIN_PRIORITY = "4";
   const originalRequest = http.request;
@@ -68,9 +68,8 @@ async function fixture(t: TestContext) {
   let box = new SlackOutbox(pmRoot); box.enable({ events: ["create"], minPriority: 4 });
   t.after(async () => {
     http.request = originalRequest; box.close(); server.closeAllConnections();
-    await new Promise<void>((done) => server.close(() => done()));
-    for (const key of Object.keys(process.env).filter((key) => key.startsWith("PM_SLACK_"))) delete process.env[key];
-    for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
+    await closeWebhook(server);
+    restoreEnvironment();
     rmSync(directory, { recursive: true, force: true });
   });
   /** Create an SDK event and its immutable outbox intent. */
@@ -107,6 +106,15 @@ function reference(calls: readonly Call[]) {
   return calls.some((call) => call.couldAcceptWithoutConfirmation) ? "uncertain" : "withheld";
 }
 
+/** Give the peer a short real SQLite busy timeout for the interleaving probes. */
+function competingHandles(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
+  const owner = f.box();
+  const peer = new SlackOutbox(f.pmRoot); t.after(() => peer.close());
+  const db = (owner as unknown as { db: DatabaseSync }).db;
+  (peer as unknown as { db: DatabaseSync }).db.exec("PRAGMA busy_timeout=1");
+  return { owner, peer, db };
+}
+
 test("accepted request with a timed-out response remains uncertain after resolve skip", async (t) => {
   const f = await fixture(t); const { identity, key } = await f.event(0);
   await f.send("timeout");
@@ -116,8 +124,7 @@ test("accepted request with a timed-out response remains uncertain after resolve
   assert.equal(report.state, "skipped"); assert.equal(report.outcome, "uncertain");
   assert.equal(report.attempt_evidence!.uncertain, 1);
   assert.deepEqual(f.box().status().outcomes, { delivered: 0, withheld: 0, uncertain: 1 });
-  const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  t.after(() => ext.deactivate());
+  const ext = await harness(t);
   const cli = await ext.runCommand({ command: "slack explain", pmRoot: f.pmRoot, options: { ...identity }, global: { json: true } });
   assert.deepEqual(cli.result, report);
   assert.deepEqual(decode((await ext.runRendererOverride({ command: "slack explain", format: "toon", result: report })).rendered!), report);
@@ -249,7 +256,7 @@ test("coalesced manifests and both renderers count uncertainty separately and sk
   const report = f.box().coalescingReport(f.box().planCoalescing(), 20, 0, true);
   assert.deepEqual(report.outcomes, { delivered: 0, withheld: 0, uncertain: 1 });
   assert.equal(report.rows[0]!.outcome, "uncertain");
-  const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] }); t.after(() => ext.deactivate());
+  const ext = await harness(t);
   assert.deepEqual(decode((await ext.runRendererOverride({ command: "slack coalesce", format: "toon", result: report })).rendered!), report);
   const db = new DatabaseSync(join(f.pmRoot, "runtime", "slack-outbox", "delivery.sqlite")); t.after(() => db.close());
   db.exec("UPDATE delivery SET state='foreign'");
@@ -283,9 +290,7 @@ test("claim publication fences a competing drainer at every SQL boundary", async
   /** Execute one real race, recording or injecting at a particular durable step. */
   async function race(t: TestContext, at = -1) {
     const f = await fixture(t); await f.event(0);
-    const owner = f.box(); const peer = new SlackOutbox(f.pmRoot); t.after(() => peer.close());
-    const db = (owner as unknown as { db: DatabaseSync }).db;
-    (peer as unknown as { db: DatabaseSync }).db.exec("PRAGMA busy_timeout=1");
+    const { owner, peer, db } = competingHandles(t, f);
     const exec = db.exec; const prepare = db.prepare; const trace: string[] = [];
     let armed = true; let peerRun: Promise<unknown> | undefined; let sends = 0;
     /** A peer contends through the real SQLite writer fence. */
@@ -294,17 +299,9 @@ test("claim publication fences a competing drainer at every SQL boundary", async
       trace.push(sql);
       if (trace.length - 1 === at) peerRun = peer.drain(async () => { sends += 1; return "acknowledged"; }).catch((error: unknown) => assert.match(String(error), /locked|busy|storage_unavailable/));
     };
-    db.exec = function (sql) { exec.call(this, sql); checkpoint(sql); };
-    db.prepare = function (sql) {
-      const statement = prepare.call(this, sql);
-      for (const method of ["get", "all", "run"] as const) {
-        const original = statement[method];
-        Object.defineProperty(statement, method, { value: (...args: unknown[]) => { const result: unknown = Reflect.apply(original, statement, args); checkpoint(sql); return result; } });
-      }
-      return statement;
-    };
+    const restore = boundaries(db, checkpoint);
     try { await owner.drain(async () => { armed = false; sends += 1; return "acknowledged"; }); }
-    finally { armed = false; db.exec = exec; db.prepare = prepare; }
+    finally { armed = false; restore(); }
     await peerRun;
     assert.equal(sends, 1); assert.deepEqual(owner.status().outcomes, { delivered: 1, withheld: 0, uncertain: 0 });
     if (at >= 0) assert.ok(trace.length > at);
@@ -408,9 +405,7 @@ test("exceptions and real process crashes at every journal step boundary preserv
 });
 
 test("retirement and replacement at every step boundary cannot drift from late-refusal evidence", async (t) => {
-  const f = await fixture(t); const owner = f.box(); const peer = new SlackOutbox(f.pmRoot); t.after(() => peer.close());
-  const db = (owner as unknown as { db: DatabaseSync }).db;
-  (peer as unknown as { db: DatabaseSync }).db.exec("PRAGMA busy_timeout=1");
+  const f = await fixture(t); const { owner, peer, db } = competingHandles(t, f);
   /** Inject a peer's forced resolution before/after each durable step of a clean refusal path. */
   async function run(at: number, decision: "retry" | "abandon") {
     const { key, identity } = await f.event(2000 + at);
@@ -435,8 +430,10 @@ test("retirement and replacement at every step boundary cannot drift from late-r
       }
       return statement;
     };
+    /** Restore the concrete handle to avoid tracing unrelated post-drain reads. */
+    const restore = () => { armed = false; db.exec = exec; db.prepare = prepare; };
     try { await owner.drain(async (_d, _p, _context) => { throw new OutboxError("destination_changed", "Synthetic late pre-request refusal."); }, 1); }
-    finally { armed = false; db.exec = exec; db.prepare = prepare; }
+    finally { restore(); }
     await replacement;
     const report = await explainSlackRouting(f.pmRoot, identity);
     assert.equal(report.outcome, replaced ? "delivered" : "withheld", `${decision} boundary ${at}`);

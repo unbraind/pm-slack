@@ -43,7 +43,7 @@ export { migrateSlackDestinations } from "./outbox.js";
 import { CoalescingError } from "./coalescing.js";
 export { planSlackCoalescing, CoalescingError } from "./coalescing.js";
 export { SlackOutbox, OutboxError, slackDestination } from "./outbox.js";
-import { SlackRoutingError, validateSlackRoutingIdentity, slackRoutingToon } from "./routing-explanation.js";
+import { historyPatchStatus, historyStatusChanged, SlackRoutingError, validateSlackRoutingIdentity, slackRoutingToon } from "./routing-explanation.js";
 export { SlackRoutingError } from "./routing-explanation.js";
 import path from "node:path";
 // ---------------------------------------------------------------------------
@@ -296,6 +296,16 @@ function parseRoutes(spec) {
     }
     return rules;
 }
+/** Match only item selectors, leaving event selectors to the caller. */
+function matchItemSelector(sel, item) {
+    if (sel.startsWith("type:")) {
+        return (item.type ?? "").toLowerCase() === sel.slice("type:".length).trim();
+    }
+    if (sel.startsWith("status:")) {
+        return (item.status ?? "").toLowerCase() === sel.slice("status:".length).trim();
+    }
+    return undefined;
+}
 /**
  * Does a single route rule match this event/item? Selector forms:
  *   - bare event name: "create" | "close" | "block"
@@ -307,12 +317,9 @@ function ruleMatches(rule, event, item) {
     const sel = rule.match.toLowerCase();
     if (sel === "*" || sel === "all")
         return true;
-    if (sel.startsWith("type:")) {
-        return (item.type ?? "").toLowerCase() === sel.slice("type:".length).trim();
-    }
-    if (sel.startsWith("status:")) {
-        return (item.status ?? "").toLowerCase() === sel.slice("status:".length).trim();
-    }
+    const match = matchItemSelector(sel, item);
+    if (match !== undefined)
+        return match;
     return sel === event;
 }
 /**
@@ -360,12 +367,9 @@ function parseFilter(spec) {
  */
 function filterMatches(filter, event, item) {
     const sel = filter.toLowerCase();
-    if (sel.startsWith("type:")) {
-        return (item.type ?? "").toLowerCase() === sel.slice("type:".length).trim();
-    }
-    if (sel.startsWith("status:")) {
-        return (item.status ?? "").toLowerCase() === sel.slice("status:".length).trim();
-    }
+    const match = matchItemSelector(sel, item);
+    if (match !== undefined)
+        return match;
     if (sel.startsWith("event:")) {
         const norm = normalizeEvent(sel.slice("event:".length).trim());
         return norm !== null && norm === event;
@@ -391,17 +395,21 @@ function matchesFilter(filters, event, item) {
 // channel is used instead of the default --channel / PM_SLACK_CHANNEL. Event
 // tokens accept canonical names and aliases (e.g. "canceled" → cancel).
 // ---------------------------------------------------------------------------
-/** Parse a --channel-override spec into a map of EventKind → channel. */
-function parseChannelOverride(spec) {
-    const map = new Map();
+/** Parse comma-separated assignments, retaining order and the full right hand side. */
+function* parseAssignments(spec) {
     if (!spec || !spec.trim())
-        return map;
+        return;
     for (const pair of spec.split(",")) {
         const eq = pair.indexOf("=");
         if (eq <= 0)
             continue;
-        const eventToken = pair.slice(0, eq).trim().toLowerCase();
-        const channel = pair.slice(eq + 1).trim();
+        yield [pair.slice(0, eq).trim().toLowerCase(), pair.slice(eq + 1).trim()];
+    }
+}
+/** Parse a --channel-override spec into a map of EventKind → channel. */
+function parseChannelOverride(spec) {
+    const map = new Map();
+    for (const [eventToken, channel] of parseAssignments(spec)) {
         if (!channel)
             continue;
         const event = normalizeEvent(eventToken);
@@ -519,7 +527,7 @@ function assertWebhookConfigured(webhookFlag, commandLabel) {
         }
         catch {
             throw new CommandError(`Slack webhook for \`${commandLabel}\` is not a valid URL ` +
-                `(${source === "flag" ? "--webhook" : "PM_SLACK_WEBHOOK"}=\"${webhookUrl}\"). ` +
+                `(${source === "flag" ? "--webhook" : "PM_SLACK_WEBHOOK"}="${webhookUrl}"). ` +
                 "Expected an https URL, e.g. https://hooks.slack.com/services/...", EXIT_CODE.USAGE);
         }
         if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
@@ -623,14 +631,7 @@ function meetsMinPriority(item, minPriority) {
 /** Parse PM_SLACK_ASSIGNEE_MAP into a case-insensitive name→id lookup. */
 function parseAssigneeMap(spec) {
     const map = new Map();
-    if (!spec || !spec.trim())
-        return map;
-    for (const pair of spec.split(",")) {
-        const eq = pair.indexOf("=");
-        if (eq <= 0)
-            continue;
-        const name = pair.slice(0, eq).trim().toLowerCase();
-        const id = pair.slice(eq + 1).trim();
+    for (const [name, id] of parseAssignments(spec)) {
         if (name && id)
             map.set(name, id);
     }
@@ -1025,23 +1026,11 @@ function buildItemBlockKit(item, event, opts = {}) {
  */
 function buildItemPayload(item, event, format, opts = {}) {
     const template = opts.template ?? process.env.PM_SLACK_TEMPLATE;
-    if (format === "custom" && template) {
-        const text = buildCustomMessage(item, event, template, opts);
+    const custom = format === "custom" && template;
+    if (custom || format === "text") {
+        const text = custom ? buildCustomMessage(item, event, custom, opts) : buildTextMessage(item, event, opts.channel, opts.mention);
         const body = opts.note && opts.note.trim() ? `${text}\n${opts.note.trim()}` : text;
-        return {
-            text: body,
-            mrkdwn: true,
-            ...(opts.channel ? { channel: opts.channel } : {}),
-        };
-    }
-    if (format === "text") {
-        const text = buildTextMessage(item, event, opts.channel, opts.mention);
-        const body = opts.note && opts.note.trim() ? `${text}\n${opts.note.trim()}` : text;
-        return {
-            text: body,
-            mrkdwn: true,
-            ...(opts.channel ? { channel: opts.channel } : {}),
-        };
+        return { text: body, mrkdwn: true, ...(opts.channel ? { channel: opts.channel } : {}) };
     }
     const { blocks, fallback } = buildItemBlockKit(item, event, opts);
     return {
@@ -1092,7 +1081,7 @@ const SLACK_MAX_RETRY_DELAY_MS = 120_000;
  */
 const sleep = (ms) => {
     const bounded = ms > SLACK_MAX_RETRY_DELAY_MS ? SLACK_MAX_RETRY_DELAY_MS : ms > 0 ? ms : 0;
-    return new Promise((resolve) => setTimeout(resolve, bounded));
+    return new Promise((resolve) => { setTimeout(resolve, bounded); });
 };
 class SlackHttpError extends Error {
     status;
@@ -1611,18 +1600,28 @@ function outboxTargets() {
         throw new OutboxError("invalid_input", "Configure HTTP or HTTPS notification webhook URLs.");
     return targets;
 }
+/** Render the named outcome counts shared by the receipt views. */
+function outcomeLines(outcomes) {
+    return ["outcomes:", ...Object.entries(outcomes).map(([outcome, count]) => `  ${outcome}: ${count}`)];
+}
+/** Render the receipt pagination fields without adding absent optional counters. */
+function receiptPageLines(report) {
+    return [
+        ...(report.foreign_skipped === undefined ? [] : [`foreign_skipped: ${report.foreign_skipped}`]),
+        `omitted: ${report.omitted}`,
+        `next_cursor: ${report.next_cursor}`,
+    ];
+}
 /** Render the fixed receipt schema as compact TOON without returning private payloads or destinations. */
 function outboxToon(report, recovered) {
     return [
         `enabled_since: ${JSON.stringify(report.enabled_since)}`,
         "counts:",
         ...Object.entries(report.counts).map(([state, count]) => `  ${state}: ${count}`),
-        "outcomes:", ...Object.entries(report.outcomes).map(([outcome, count]) => `  ${outcome}: ${count}`),
+        ...outcomeLines(report.outcomes),
         `rows[${report.rows.length}]{sequence,key,item,event,state,attempts,outcome}:`,
         ...report.rows.map((row) => `  ${[row.sequence, row.key, row.item, row.event, row.state, row.attempts, row.outcome].map((value) => JSON.stringify(value)).join(",")}`),
-        ...(report.foreign_skipped === undefined ? [] : [`foreign_skipped: ${report.foreign_skipped}`]),
-        `omitted: ${report.omitted}`,
-        `next_cursor: ${report.next_cursor}`,
+        ...receiptPageLines(report),
         "recovered:", `  inspected: ${recovered.inspected}`, `  queued: ${recovered.queued}`, `  failed: ${recovered.failed}`,
         ...(recovered.failures ? [`  failures[${recovered.failures.length}]{item,code,reason}:`, ...recovered.failures.map((failure) => `    ${[failure.item, failure.code, failure.reason].map((value) => JSON.stringify(value)).join(",")}`)] : []),
         ...(recovered.failed ? ['ok: false', 'exit_code: 2', 'code: history_unavailable', 'remediation: "Repair retained history; healthy queued receipts were drained."'] : []),
@@ -1847,12 +1846,11 @@ export async function captureSlackOutbox(pmRoot, outbox, itemIds) {
                 let previous;
                 for (const [index, entry] of entries.entries()) {
                     inspected += 1;
-                    const statusPatch = entry.patch.find((patch) => patch.path === "/metadata/status" || patch.path === "/front_matter/status");
-                    const status = statusPatch && "value" in statusPatch ? String(statusPatch.value) : undefined;
+                    const status = historyPatchStatus(entry);
                     const prior = previous;
                     if (status)
                         previous = status;
-                    if (entry.ts < since || (!status && entry.op !== "create") || (entry.op !== "create" && status === prior))
+                    if (entry.ts < since || !historyStatusChanged(entry, status, prior))
                         continue;
                     const event = classifySlackTransition({ command: entry.op === "create" ? "create" : "update", status, previousStatus: prior }, statusRegistry);
                     const policy = outboxStorage(() => outbox.recoveryPolicyAt(entry.ts));
@@ -1988,6 +1986,48 @@ export async function explainSlackRouting(pmRoot, input) {
         uncertainty.push("attempt_history_incomplete");
     return { ok: true, identity: { ...input }, outcome, eligibility, path: path.map((step) => ({ ...step, rule: step.rule ?? null })), uncertainty, ...(receipt ? { state: receipt.state, attempts: receipt.attempts, attempt_evidence: receipt.evidence } : {}) };
 }
+/** Read the shared dry-run flag without declaring another host-owned option. */
+function manualPostOptions(ctx) {
+    const options = ctx.options ?? {};
+    return { options, dryRun: readBoolOption(options, "dry-run") };
+}
+/** Select the event and apply its optional channel override for a manual message. */
+function selectMessageEvent(options, channel) {
+    const event = primaryEvent(parseEvents(readStrOption(options, "on") ?? "create"));
+    const channelOverrides = parseChannelOverride(readStrOption(options, "channel-override"));
+    return { event, effectiveChannel: channelOverrides.get(event) ?? channel };
+}
+/** Resolve the channel option with its environment fallback. */
+function readMessageChannel(options) {
+    return (readStrOption(options, "channel") ?? process.env.PM_SLACK_CHANNEL?.trim()) || undefined;
+}
+/** Resolve the format option with its environment fallback. */
+function readMessageFormat(options) {
+    return parseFormat(readStrOption(options, "format") ?? process.env.PM_SLACK_FORMAT);
+}
+/** Apply the shared template and mention policy for ad-hoc item messages. */
+function itemMessageOptions(options, format, item, url) {
+    const template = readStrOption(options, "template") ?? process.env.PM_SLACK_TEMPLATE;
+    if (format === "custom" && !template) {
+        throw new CommandError("--format custom requires --template <template string> with {placeholders} (e.g. --template '{emoji} {title} {event}')", EXIT_CODE.USAGE);
+    }
+    const assigneeMap = buildMentionMap(readStrOption(options, "mention-map"));
+    const wantMention = readBoolOption(options, "mention-assignee") || assigneeMap.size > 0;
+    const mention = wantMention ? resolveAssigneeMention(item, assigneeMap) : undefined;
+    return { mention, link: resolveItemUrl(item, url), template };
+}
+/** Keep the human-readable preview streams in the same order for each command. */
+function printPayloadPreview(header, format, payload) {
+    console.error(header);
+    process.stdout.write(payload.text + "\n");
+    console.error(`--- ${format} payload ---`);
+    process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+    console.error("--- END ---");
+}
+/** Keep compiler refusals structured even when a command normally handles transport failures differently. */
+function failedCompilationPost(error) {
+    return { posted: false, ok: false, exit_code: error.exitCode, code: error.code, remediation: error.remedy };
+}
 export default defineExtension({
     name: "pm-slack",
     version: "2026.12.6",
@@ -2009,11 +2049,10 @@ export default defineExtension({
             if (!report?.summary || !Array.isArray(report.rows))
                 return null;
             return ["summary:", ...Object.entries(report.summary).map(([key, count]) => `  ${key}: ${count}`),
-                "outcomes:", ...Object.entries(report.outcomes).map(([outcome, count]) => `  ${outcome}: ${count}`),
+                ...outcomeLines(report.outcomes),
                 `rows[${report.rows.length}]{key,item,event,revision,disposition,notification,state,outcome}:`,
                 ...report.rows.map((row) => `  ${[row.key, row.item, row.event, row.revision, row.disposition, row.notification, row.state, row.outcome].map((value) => JSON.stringify(value)).join(",")}`),
-                ...(report.foreign_skipped === undefined ? [] : [`foreign_skipped: ${report.foreign_skipped}`]),
-                `omitted: ${report.omitted}`, `next_cursor: ${report.next_cursor}`].join("\n");
+                ...receiptPageLines(report)].join("\n");
         }, { commands: ["slack coalesce"] });
         api.registerRenderer("toon", (ctx) => {
             const report = ctx.result;
@@ -2396,18 +2435,15 @@ export default defineExtension({
                     { long: "--url", value_name: "url", description: "Add a Block Kit action button linking to this URL (e.g. a GitHub item)" },
                     { long: "--webhook", value_name: "url", description: "Slack incoming webhook URL (overrides PM_SLACK_WEBHOOK env var)" },
                     { long: "--dry-run", description: "Print the message and payload without posting to Slack" },
-                    // `--json` is a host-owned global flag: do not redeclare it (the host
-                    // rejects the registration); read it from ctx.global instead.
                 ],
                 async run(ctx) {
-                    const options = ctx.options ?? {};
-                    const dryRun = readBoolOption(options, "dry-run");
+                    const { options, dryRun } = manualPostOptions(ctx);
                     const webhookUrl = readStrOption(options, "webhook") ?? process.env.PM_SLACK_WEBHOOK ?? "";
-                    const channel = (readStrOption(options, "channel") ?? process.env.PM_SLACK_CHANNEL?.trim()) || undefined;
+                    const channel = readMessageChannel(options);
                     const threadTs = readStrOption(options, "thread");
                     // `--json` is a host-owned global flag; read it from ctx.global.
                     const asJson = ctx.global?.json === true;
-                    const format = parseFormat(readStrOption(options, "format") ?? process.env.PM_SLACK_FORMAT);
+                    const format = readMessageFormat(options);
                     // Preflight gate: a real (non-dry-run) post requires a valid webhook.
                     // Fail fast with a clear error BEFORE building/attempting any post.
                     // --dry-run is an offline preview and is intentionally NOT gated.
@@ -2415,11 +2451,7 @@ export default defineExtension({
                         assertWebhookConfigured(readStrOption(options, "webhook"), "slack notify");
                     }
                     // `--on` selects the message template. First event wins for the header verb.
-                    const events = parseEvents(readStrOption(options, "on") ?? "create");
-                    const event = primaryEvent(events);
-                    // --channel-override: redirect specific event types to different channels.
-                    const channelOverrides = parseChannelOverride(readStrOption(options, "channel-override"));
-                    const effectiveChannel = channelOverrides.get(event) ?? channel;
+                    const { event, effectiveChannel } = selectMessageEvent(options, channel);
                     const text = readStrOption(options, "text");
                     const title = readStrOption(options, "title") ?? text?.split("\n")[0];
                     if (!title) {
@@ -2445,35 +2477,18 @@ export default defineExtension({
                         }
                         return { filtered: true, event, filter: filters.join(","), reason };
                     }
-                    // --format custom: require --template
-                    const customTemplate = readStrOption(options, "template") ?? process.env.PM_SLACK_TEMPLATE;
-                    if (format === "custom" && !customTemplate) {
-                        throw new CommandError("--format custom requires --template <template string> with {placeholders} (e.g. --template '{emoji} {title} {event}')", EXIT_CODE.USAGE);
-                    }
-                    // Layer env maps with the inline --mention-map flag (flag wins).
-                    const assigneeMap = buildMentionMap(readStrOption(options, "mention-map"));
-                    // Mention when explicitly requested, or implicitly when an assignee
-                    // maps to a Slack id (so the @mention is opt-in but ergonomic).
-                    const wantMention = readBoolOption(options, "mention-assignee") || assigneeMap.size > 0;
-                    const mention = wantMention ? resolveAssigneeMention(item, assigneeMap) : undefined;
-                    const link = resolveItemUrl(item, url);
+                    const messageOptions = itemMessageOptions(options, format, item, url);
                     const payload = {
                         ...buildItemPayload(item, event, format, {
                             channel: effectiveChannel,
                             note: text && text !== title ? text : undefined,
-                            mention,
-                            link,
-                            template: customTemplate,
+                            ...messageOptions,
                         }),
                         ...(threadTs ? { thread_ts: threadTs } : {}),
                     };
                     if (dryRun) {
                         if (!asJson) {
-                            console.error("--- DRY RUN (message not posted) ---");
-                            process.stdout.write(payload.text + "\n");
-                            console.error(`--- ${format} payload ---`);
-                            process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
-                            console.error("--- END ---");
+                            printPayloadPreview("--- DRY RUN (message not posted) ---", format, payload);
                         }
                         return { dryRun: true, event, format, channel: effectiveChannel, thread_ts: threadTs, payload };
                     }
@@ -2490,7 +2505,7 @@ export default defineExtension({
                     catch (err) {
                         // Never throw on network failure: warn and exit 0.
                         if (err instanceof SlackCompilationError)
-                            return { posted: false, ok: false, exit_code: err.exitCode, code: err.code, remediation: err.remedy };
+                            return failedCompilationPost(err);
                         const message = toErrorMessage(err);
                         console.error(`[pm-slack] Slack post failed (continuing): ${message}`);
                         return { posted: false, error: message };
@@ -2536,13 +2551,9 @@ export default defineExtension({
                     const options = ctx.options ?? {};
                     // `--json` is a host-owned global flag; read it from ctx.global.
                     const asJson = ctx.global?.json === true;
-                    const format = parseFormat(readStrOption(options, "format") ?? process.env.PM_SLACK_FORMAT);
-                    const channel = (readStrOption(options, "channel") ?? process.env.PM_SLACK_CHANNEL?.trim()) || undefined;
-                    const events = parseEvents(readStrOption(options, "on") ?? "create");
-                    const event = primaryEvent(events);
-                    // --channel-override: redirect specific event types to different channels.
-                    const channelOverrides = parseChannelOverride(readStrOption(options, "channel-override"));
-                    const effectiveChannel = channelOverrides.get(event) ?? channel;
+                    const format = readMessageFormat(options);
+                    const channel = readMessageChannel(options);
+                    const { event, effectiveChannel } = selectMessageEvent(options, channel);
                     const t = readStrOption(options, "title");
                     // A representative sample item per event so the preview is realistic.
                     const sample = {
@@ -2559,26 +2570,14 @@ export default defineExtension({
                     // --filter: show whether the notification would be filtered out.
                     const filters = parseFilter(readStrOption(options, "filter"));
                     const filtered = !matchesFilter(filters, event, item);
-                    // --format custom: require --template
-                    const customTemplate = readStrOption(options, "template") ?? process.env.PM_SLACK_TEMPLATE;
-                    if (format === "custom" && !customTemplate) {
-                        throw new CommandError("--format custom requires --template <template string> with {placeholders} (e.g. --template '{emoji} {title} {event}')", EXIT_CODE.USAGE);
-                    }
-                    const assigneeMap = buildMentionMap(readStrOption(options, "mention-map"));
-                    const wantMention = readBoolOption(options, "mention-assignee") || assigneeMap.size > 0;
-                    const mention = wantMention ? resolveAssigneeMention(item, assigneeMap) : undefined;
-                    const link = resolveItemUrl(item, readStrOption(options, "url"));
-                    const payload = buildItemPayload(item, event, format, { channel: effectiveChannel, mention, link, template: customTemplate });
+                    const messageOptions = itemMessageOptions(options, format, item, readStrOption(options, "url"));
+                    const payload = buildItemPayload(item, event, format, { channel: effectiveChannel, ...messageOptions });
                     // In JSON mode, pm renders the returned object — don't also write to
                     // stdout (that would corrupt the JSON stream). In human mode, print a
                     // readable preview to stdout/stderr.
                     if (!asJson) {
                         const filterNote = filters.length > 0 ? (filtered ? " [FILTERED OUT]" : " [filter matched]") : "";
-                        console.error(`--- PREVIEW (${format}, event=${event})${filterNote} — nothing posted ---`);
-                        process.stdout.write(payload.text + "\n");
-                        console.error(`--- ${format} payload ---`);
-                        process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
-                        console.error("--- END ---");
+                        printPayloadPreview(`--- PREVIEW (${format}, event=${event})${filterNote} — nothing posted ---`, format, payload);
                     }
                     return {
                         preview: true,
@@ -2614,19 +2613,16 @@ export default defineExtension({
                     { long: "--thread", value_name: "ts", description: "Slack thread timestamp (thread_ts) to reply into a thread" },
                     { long: "--webhook", value_name: "url", description: "Slack incoming webhook URL (overrides PM_SLACK_WEBHOOK)" },
                     { long: "--dry-run", description: "Build and print the digest without posting to Slack" },
-                    // `--json` is a host-owned global flag: do not redeclare it (the host
-                    // rejects the registration); read it from ctx.global instead.
                 ],
                 async run(ctx) {
-                    const options = ctx.options ?? {};
-                    const dryRun = readBoolOption(options, "dry-run");
+                    const { options, dryRun } = manualPostOptions(ctx);
                     // `--json` is a host-owned global flag; read it from ctx.global.
                     const asJson = ctx.global?.json === true;
-                    const format = parseFormat(readStrOption(options, "format") ?? process.env.PM_SLACK_FORMAT);
+                    const format = readMessageFormat(options);
                     if (format === "custom") {
                         throw new CommandError("slack digest supports only --format blockkit or --format text", EXIT_CODE.USAGE);
                     }
-                    const channel = (readStrOption(options, "channel") ?? process.env.PM_SLACK_CHANNEL?.trim()) || undefined;
+                    const channel = readMessageChannel(options);
                     const threadTs = readStrOption(options, "thread");
                     const webhookUrl = readStrOption(options, "webhook") ?? process.env.PM_SLACK_WEBHOOK ?? "";
                     // Preflight gate: a real (non-dry-run) post requires a valid webhook.
@@ -2651,11 +2647,7 @@ export default defineExtension({
                     const payload = { ...buildDigestPayload(summary, format, channel), ...(threadTs ? { thread_ts: threadTs } : {}) };
                     if (dryRun) {
                         if (!asJson) {
-                            console.error(`--- DRY RUN digest (${format}, ${label}) — nothing posted ---`);
-                            process.stdout.write(payload.text + "\n");
-                            console.error(`--- ${format} payload ---`);
-                            process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
-                            console.error("--- END ---");
+                            printPayloadPreview(`--- DRY RUN digest (${format}, ${label}) — nothing posted ---`, format, payload);
                         }
                         return { dryRun: true, format, channel, thread_ts: threadTs, counts: summary.counts, total: summary.total, window: label, payload };
                     }
@@ -2668,7 +2660,7 @@ export default defineExtension({
                     }
                     catch (err) {
                         if (err instanceof SlackCompilationError)
-                            return { posted: false, ok: false, exit_code: err.exitCode, code: err.code, remediation: err.remedy };
+                            return failedCompilationPost(err);
                         const message = toErrorMessage(err);
                         throw new CommandError(`Failed to post digest to Slack: ${message}`, EXIT_CODE.GENERIC_FAILURE);
                     }

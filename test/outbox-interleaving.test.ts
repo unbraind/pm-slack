@@ -1,11 +1,13 @@
-import { testTime } from './support/depth.ts';
 /** Exhaustive SQL-boundary races against real SQLite handles on one non-git SDK tracker. */
+import { boundaries } from "./support/outbox.ts";
+import { holdNewerRetry } from "./support/retry-race.ts";
+import { testTime } from './support/depth.ts';
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { init } from "@unbrained/pm-cli/sdk";
 import { SlackOutbox, OutboxError } from "../outbox.ts";
@@ -26,26 +28,6 @@ async function fixture(t: TestContext) {
   const db = (box as unknown as { db: DatabaseSync }).db;
   (peer as unknown as { db: DatabaseSync }).db.exec("PRAGMA busy_timeout=1");
   return { box, peer, db, keys, pmRoot, directory };
-}
-
-/** Observe completed SQL calls without replacing SQLite behavior or any SDK operation. */
-function boundaries(db: DatabaseSync, checkpoint: (sql: string) => void): () => void {
-  const exec = db.exec;
-  const prepare = db.prepare;
-  db.exec = function (sql) { exec.call(this, sql); checkpoint(sql); };
-  db.prepare = function (sql) {
-    const statement = prepare.call(this, sql);
-    for (const method of ["run", "get", "all"] as const) {
-      const operation = statement[method];
-      Object.defineProperty(statement, method, { value: (...args: SQLInputValue[]) => {
-        const result: unknown = Reflect.apply(operation, statement, args);
-        checkpoint(sql);
-        return result;
-      } });
-    }
-    return statement;
-  };
-  return () => { db.exec = exec; db.prepare = prepare; };
 }
 
 /** Execute a real sender that can terminate between actual durable operations. */
@@ -129,19 +111,18 @@ async function race(t: TestContext, scenario: Scenario, boundary = -1): Promise<
   if (boundary >= 0) assert.ok(trace.length > boundary, "the selected SQL boundary must execute");
   const report = box.status();
   assert.equal(new Set(report.rows.map((row) => row.state)).size, 1, "peers must never observe split group state");
-  if (report.counts.pending === 2) {
-    await peerDrain;
-    peerDrain = startPeer();
-  }
+  const shouldRestart = report.counts.pending === 2;
+  if (shouldRestart) await peerDrain;
+  const settledPeer = shouldRestart ? startPeer() : peerDrain;
   if (releasePeer) {
     assert.equal(peer.status().counts.sending, 2);
     releasePeer("ambiguous");
-    await peerDrain;
+    await settledPeer;
     assert.equal(peer.status().counts.ambiguous, 2);
     peer.resolve(keys[1]!, "acknowledged");
     assert.equal(peer.status().counts.acknowledged, 2, "reconciling either sibling must recover the whole peer group");
   } else {
-    await peerDrain;
+    await settledPeer;
     assert.equal(peerAccepted, 0, "unresolved or terminal groups must never be claimed");
     if (!report.counts.acknowledged && !report.counts.skipped) {
       assert.equal(report.counts.ambiguous + report.counts.rejected + report.counts.refused, 2);
@@ -191,21 +172,14 @@ test("stale grouped and plain sender completions cannot overwrite or delete a ne
       };
       const old = mode === "grouped" ? box.drainCoalesced(sendOld) : box.drain(sendOld, 1);
       // The operator must verify absence before forcing; here the transport is deliberately held before acceptance.
-      peer.resolve(keys[0]!, "retry", { force: true });
-      let releaseNew!: () => void;
-      let accepted = 0;
-      const newer = peer.drainCoalesced(async () => {
-        accepted += 1;
-        await new Promise<void>((done) => { releaseNew = done; });
-        return "ambiguous";
-      });
+      const next = holdNewerRetry(peer, keys[0]!);
       releaseOld();
       if (outcome === "typed-retry") await assert.rejects(old, OutboxError); else await old;
       assert.equal(peer.status().counts.sending, 2, "old completion cannot change the newer group's state");
-      releaseNew(); await newer;
+      next.release(); await next.newer;
       peer.resolve(keys[1]!, "acknowledged");
       assert.equal(peer.status().counts.acknowledged, 2);
-      assert.equal(accepted, 1);
+      assert.equal(next.accepted(), 1);
     });
   }
 });

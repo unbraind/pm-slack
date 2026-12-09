@@ -1,15 +1,16 @@
-import { testDepth } from './support/depth.ts';
 /** Real non-git outbox tests: reviewed bindings, model-based replay, read-only previews and SQL-boundary races. */
+import { boundaries, initializeOutbox, eachBoundary } from "./support/outbox.ts";
+import { testDepth } from './support/depth.ts';
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { decode } from "@toon-format/toon";
-import { init, create, listAllComplete, readHistorySnapshot, update, focus } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension, { migrateSlackDestinations, SlackOutbox, slackDestination, OutboxError, captureSlackOutbox } from "../index.ts";
+import { create, listAllComplete, readHistorySnapshot, update, focus } from "@unbrained/pm-cli/sdk";
+import { harness as activateSlack } from "./support/extension.ts";
+import { migrateSlackDestinations, SlackOutbox, slackDestination, OutboxError, captureSlackOutbox } from "../index.ts";
 import type { DestinationMigrationInput, DestinationMigrationReport, OutboxIntent, OutboxState } from "../index.ts";
 import { parseDestinationMigrationInput, destinationMigrationToon, runDestinationMigration } from "../destination-migration.ts";
 
@@ -27,10 +28,7 @@ async function fixture(t: TestContext) {
   process.env.GIT_CEILING_DIRECTORIES = tmpdir();
   process.env.PATH = directory;
   keys.slice(2).forEach((key) => { delete process.env[key]; });
-  await init("migration", { defaults: true, agentGuidance: "skip" }, client);
-  const box = new SlackOutbox(pmRoot);
-  t.after(() => box.close());
-  box.enable({ events: ["create", "close", "block", "open", "start", "cancel", "unblock", "reopen"], minPriority: 4 });
+  const box = await initializeOutbox(t, "migration", client, { events: ["create", "close", "block", "open", "start", "cancel", "unblock", "reopen"], minPriority: 4 });
   const db = (box as unknown as { db: DatabaseSync }).db;
   /** Run the public migration SDK against this fixture. */
   const run = (input: DestinationMigrationInput) => migrateSlackDestinations(pmRoot, input);
@@ -213,8 +211,7 @@ test("missing storage, disabled trackers and unsupported bindings return typed r
 
 test("CLI and TOON expose the same guarded path offline, with typed refusals and no empty guard coercion", async (t) => {
   const f = await fixture(t);
-  const harness = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  t.after(() => harness.deactivate());
+  const harness = await activateSlack(t);
   /** Invoke the real registered command. */
   const command = async (options: Record<string, unknown>) => (await harness.runCommand({ command: "slack migrate", pmRoot: f.pmRoot, options, global: { json: true } })).result as DestinationMigrationReport & { code?: string };
   assert.equal((await command({ action: "bindings" })).binding_revision, 0);
@@ -359,23 +356,6 @@ test("seeded operation sequences preserve the SDK-read model across old replays,
   assert.equal(actions.size, 7);
 });
 
-/** Observe actual SQLite operations, injecting only after the real statement completes. */
-function boundaries(db: DatabaseSync, checkpoint: (sql: string) => void): () => void {
-  const exec = db.exec; const prepare = db.prepare;
-  db.exec = function (sql) { exec.call(this, sql); checkpoint(sql); };
-  db.prepare = function (sql) {
-    const statement = prepare.call(this, sql);
-    for (const method of ["run", "get", "all"] as const) {
-      const original = statement[method];
-      Object.defineProperty(statement, method, { value: (...args: SQLInputValue[]) => {
-        const result: unknown = Reflect.apply(original, statement, args); checkpoint(sql); return result;
-      } });
-    }
-    return statement;
-  };
-  return () => { db.exec = exec; db.prepare = prepare; };
-}
-
 test("apply, preview and replay race a competing drainer at EVERY SQLite step boundary on one non-git tracker", async (t) => {
   for (const action of ["apply", "preview", "replay"] as const) {
     /** Run one real interleaving and return the observed statement count. */
@@ -391,7 +371,7 @@ test("apply, preview and replay race a competing drainer at EVERY SQLite step bo
       /** Hold actual claims across the primary transaction's next boundaries. */
       const send = async (destination: string) => {
         sent.push(destination);
-        if (!held) { held = true; await new Promise<void>((done) => releases.push(done)); }
+        if (!held) { held = true; await new Promise<void>((done) => { releases.push(done); }); }
         return "acknowledged" as const;
       };
       const restore = boundaries(f.db, () => {
@@ -438,9 +418,7 @@ test("binding races a peer's identical binding at EVERY SQLite step and reports 
     assert.equal(f.run({ action: "bindings" }).binding_revision, 2, "one binding write, including when the peer wins");
     return count;
   };
-  let count = 0;
-  await t.test("discover executed steps", async (context) => { count = await race(context); });
-  for (let boundary = 0; boundary < count; boundary++) await t.test(`peer binding at step ${boundary}`, async (context) => { await race(context, boundary); });
+  await eachBoundary(t, "peer binding", race);
 });
 
 test("failure at EVERY apply step leaves either the whole move or none, and exact retries re-read the targets", async (t) => {

@@ -44,3 +44,11 @@ export function assertPayloadScale(compile: typeof compileSlackPayload, validate
   }
   return measurements;
 }
+
+
+/** Build the dense CLI input shared by source and exact packed acceptance. */
+export function densePayloadInput(item: string, link: string): string {
+  const fields = () => Array.from({ length: 100 }, () => ({ type: "mrkdwn", text: "x" }));
+  const blocks = Array.from({ length: 200 }, () => ({ type: "section", fields: fields() }));
+  return JSON.stringify({ item, link, preserve: [], payload: { text: "fallback", blocks } });
+}

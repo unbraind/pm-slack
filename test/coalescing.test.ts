@@ -1,4 +1,7 @@
 /** Deterministic delivery, durable evidence and no-git acceptance using real SDK trackers. */
+import { initializeOutbox } from "./support/outbox.ts";
+import { harness } from "./support/extension.ts";
+import { listenWebhook } from "./support/webhook.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,10 +10,9 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { init, create } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import { create } from "@unbrained/pm-cli/sdk";
 import { decode } from "@toon-format/toon";
-import extension, { planSlackCoalescing, CoalescingError, SlackOutbox, OutboxError, slackDestination } from "../index.ts";
+import { planSlackCoalescing, CoalescingError, SlackOutbox, OutboxError, slackDestination } from "../index.ts";
 import type { CoalescingEvent, CoalescingOptions, CoalescingReport, OutboxIntent } from "../index.ts";
 
 /** One typed, credential-free planner event. */
@@ -35,23 +37,13 @@ async function fixture(t: TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   const client = { cwd: directory, pmRoot, noExtensions: true };
-  await init("coalescing", { defaults: true, agentGuidance: "skip" }, client);
-  const box = new SlackOutbox(pmRoot);
-  t.after(() => box.close());
-  box.enable({ events: ["create", "close", "block"], minPriority: 4 });
+  const box = await initializeOutbox(t, "coalescing", client, { events: ["create", "close", "block"], minPriority: 4 });
   return { box, pmRoot, directory, client };
 }
 
 /** Frozen outbox intent with deterministic event context. */
 function intent(revision: string, patch: Partial<OutboxIntent> = {}): OutboxIntent {
   return { item: "task-1", event: "create", revision, destination: "route-1", payload: { text: "Private original payload" }, at: 1000, priority: 2, ...patch };
-}
-
-/** Real extension harness with lifecycle-managed teardown. */
-async function harness(t: TestContext) {
-  const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  t.after(() => ext.deactivate());
-  return ext;
 }
 
 test("120 input permutations produce identical bounded summaries and complete item-level receipts", () => {
@@ -201,8 +193,7 @@ test("ambiguous routes pause subsequent batches, retries stop drains, and concur
 test("CLI hooks queue routine events and bypass urgent events; JSON and TOON preserve paged evidence without git", async (t) => {
   const received: string[] = [];
   const server = http.createServer((request, response) => { let body = ""; request.on("data", (chunk: Buffer) => { body += chunk; }); request.on("end", () => { received.push(body); response.end("ok"); }); });
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  await listenWebhook(server, t);
   const saved = { ...process.env };
   t.after(() => { for (const key of Object.keys(process.env)) delete process.env[key]; Object.assign(process.env, saved); });
   for (const key of Object.keys(process.env).filter((key) => key.startsWith("PM_SLACK_"))) delete process.env[key];

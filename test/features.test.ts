@@ -1,3 +1,7 @@
+import { captureStderr } from "./support/output.ts";
+import { afterCtx } from "./support/extension.ts";
+import { withEnv } from "./support/environment.ts";
+import { listenWebhook } from "./support/webhook.ts";
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
@@ -54,6 +58,21 @@ const {
   parseChannelOverride,
 } = __test__;
 
+interface TextField { text: string }
+interface Button { type: string; url: string; text: TextField; action_id: string }
+type BuiltBlock = ReturnType<typeof buildItemBlockKit>["blocks"][number];
+
+/** Extract the text of section blocks for output limit assertions. */
+function sectionTextsOf(blocks: BuiltBlock[]): string[] {
+  return blocks.filter((block) => block.type === "section" && block.text)
+    .map((block) => (block.text as TextField).text);
+}
+
+/** Extract sections carrying fields for count and truncation checks. */
+function fieldSectionsOf(blocks: BuiltBlock[]): (BuiltBlock & { fields: TextField[] })[] {
+  return blocks.filter((block): block is BuiltBlock & { fields: TextField[] } => block.type === "section" && Boolean(block.fields));
+}
+
 test("postToSlackOnce: supports an HTTP localhost webhook sink", async () => {
   let received = "";
   const server = http.createServer((req, res) => {
@@ -64,14 +83,14 @@ test("postToSlackOnce: supports an HTTP localhost webhook sink", async () => {
       res.end("ok");
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await listenWebhook(server);
   try {
     const address = server.address();
     assert.ok(address && typeof address === "object");
     await postToSlackOnce(`http://127.0.0.1:${address.port}/webhook`, { text: "local only" });
     assert.deepEqual(JSON.parse(received), { text: "local only" });
   } finally {
-    await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    await new Promise<void>((resolve, reject) => { server.close((err) => err ? reject(err) : resolve()); });
   }
 });
 
@@ -314,31 +333,31 @@ test("statusToEvent: maps resulting status to the right transition", () => {
 test("detectEvent: cancel, draft->open, start, unblock, reopen", () => {
   // canceled via --status option
   assert.equal(
-    detectEvent({ command: "update", options: { status: "canceled" }, result: { item: { id: "x", status: "canceled" } } } as any),
+    detectEvent(afterCtx({ command: "update", options: { status: "canceled" }, result: { item: { id: "x", status: "canceled" } } })),
     "cancel"
   );
   // draft -> open (no prior status known) => open
   assert.equal(
-    detectEvent({ command: "update", options: { status: "open" }, result: { item: { id: "x", status: "open" } } } as any),
+    detectEvent(afterCtx({ command: "update", options: { status: "open" }, result: { item: { id: "x", status: "open" } } })),
     "open"
   );
   // lifecycle alias claim => start
-  assert.equal(detectEvent({ command: "claim", result: { item: { id: "x", status: "in_progress" } } } as any), "start");
+  assert.equal(detectEvent(afterCtx({ command: "claim", result: { item: { id: "x", status: "in_progress" } } })), "start");
   // unblock: blocked -> open with previousStatus
   assert.equal(
-    detectEvent({ command: "update", options: { status: "open" }, result: { item: { id: "x", status: "open" }, previousStatus: "blocked" } } as any),
+    detectEvent(afterCtx({ command: "update", options: { status: "open" }, result: { item: { id: "x", status: "open" }, previousStatus: "blocked" } })),
     "unblock"
   );
   // reopen: closed -> open with previousStatus
   assert.equal(
-    detectEvent({ command: "update", options: { status: "open" }, result: { item: { id: "x", status: "open" }, previousStatus: "closed" } } as any),
+    detectEvent(afterCtx({ command: "update", options: { status: "open" }, result: { item: { id: "x", status: "open" }, previousStatus: "closed" } })),
     "reopen"
   );
   // create/close still work
-  assert.equal(detectEvent({ command: "create", result: { item: { id: "x" } } } as any), "create");
-  assert.equal(detectEvent({ command: "close", result: { item: { id: "x" } } } as any), "close");
+  assert.equal(detectEvent(afterCtx({ command: "create", result: { item: { id: "x" } } })), "create");
+  assert.equal(detectEvent(afterCtx({ command: "close", result: { item: { id: "x" } } })), "close");
   // unrelated command => null
-  assert.equal(detectEvent({ command: "list" } as any), null);
+  assert.equal(detectEvent(afterCtx({ command: "list" })), null);
 });
 
 test("cancel event reason falls back to close_reason in store; output well-formed", () => {
@@ -479,7 +498,7 @@ test("resolveItemUrl: override wins, github detection, defensive field names", (
 test("blockkit: action button block present with correct url + label", () => {
   const item = { id: "pm-1", title: "Auth", type: "Feature", priority: 2 as const, status: "open" };
   const { blocks } = buildItemBlockKit(item, "create", { link: { url: "https://github.com/o/r/issues/1", isGithub: true } });
-  const actions = blocks.find((b) => b.type === "actions") as any;
+  const actions = blocks.find((b) => b.type === "actions") as { elements: Button[] } | undefined;
   assert.ok(actions, "actions block must be present");
   assert.equal(actions.elements[0].type, "button");
   assert.equal(actions.elements[0].url, "https://github.com/o/r/issues/1");
@@ -488,8 +507,8 @@ test("blockkit: action button block present with correct url + label", () => {
 
   // non-github => "Open item"
   const { blocks: b2 } = buildItemBlockKit(item, "create", { link: { url: "https://x.com/i", isGithub: false } });
-  const a2 = b2.find((b) => b.type === "actions") as any;
-  assert.equal(a2.elements[0].text.text, "Open item");
+  const a2 = b2.find((b) => b.type === "actions") as (BuiltBlock & { elements: Button[] }) | undefined;
+  assert.equal(a2!.elements[0].text.text, "Open item");
 
   // no link => no actions block (additive: unchanged when absent)
   const { blocks: b3 } = buildItemBlockKit(item, "create", {});
@@ -503,24 +522,6 @@ test("blockkit: action button block present with correct url + label", () => {
 // ---------------------------------------------------------------------------
 // Webhook preflight validation gate
 // ---------------------------------------------------------------------------
-
-function withEnv(env: Record<string, string | undefined>, fn: () => void): void {
-  const keys = Object.keys(env);
-  const prev: Record<string, string | undefined> = {};
-  for (const k of keys) {
-    prev[k] = process.env[k];
-    if (env[k] === undefined) delete process.env[k];
-    else process.env[k] = env[k];
-  }
-  try {
-    fn();
-  } finally {
-    for (const k of keys) {
-      if (prev[k] === undefined) delete process.env[k];
-      else process.env[k] = prev[k];
-    }
-  }
-}
 
 test("resolveEffectiveWebhook: flag > env > route > none", () => {
   withEnv({ PM_SLACK_WEBHOOK: undefined, PM_SLACK_ROUTES: undefined }, () => {
@@ -663,15 +664,14 @@ test("loadConfig: 'webhook not set' notice is emitted at most once per process",
   withEnv({ PM_SLACK_WEBHOOK: undefined, PM_SLACK_ROUTES: undefined }, () => {
     __resetWarnState();
     const lines: string[] = [];
-    const orig = console.error;
-    console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
+    const restore = captureStderr(lines);
     try {
       // Simulate the hook firing on many commands without a webhook configured.
       for (let i = 0; i < 5; i++) {
         assert.equal(loadConfig(), null, "no webhook → null config");
       }
     } finally {
-      console.error = orig;
+      restore();
     }
     const notices = lines.filter((l) => l.includes("PM_SLACK_WEBHOOK not set"));
     assert.equal(notices.length, 1, `expected exactly one notice across 5 calls, got ${notices.length}`);
@@ -681,14 +681,13 @@ test("loadConfig: 'webhook not set' notice is emitted at most once per process",
 test("warnWebhookUnsetOnce: only the first call writes to stderr", () => {
   __resetWarnState();
   const lines: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
+  const restore = captureStderr(lines);
   try {
     warnWebhookUnsetOnce();
     warnWebhookUnsetOnce();
     warnWebhookUnsetOnce();
   } finally {
-    console.error = orig;
+    restore();
   }
   assert.equal(lines.length, 1);
   assert.match(lines[0], /notifications disabled/);
@@ -740,14 +739,12 @@ test("buildItemBlockKit: oversized note + reason + title stay within Slack limit
   const note = "N".repeat(5000); // > 3000 section limit
   const { blocks } = buildItemBlockKit(item, "close", { note });
 
-  const header = blocks.find((b) => b.type === "header") as any;
-  assert.ok(header.text.text.length <= SLACK_HEADER_TEXT_MAX, "header within 150");
-  assert.ok(header.text.text.endsWith("…"), "header marked as truncated");
+  const header = blocks.find((b) => b.type === "header") as (BuiltBlock & { text: TextField }) | undefined;
+  assert.ok(header!.text.text.length <= SLACK_HEADER_TEXT_MAX, "header within 150");
+  assert.ok(header!.text.text.endsWith("…"), "header marked as truncated");
 
   // every section's text.text (the long reason + note) must be within 3000
-  const sectionTexts = (blocks as any[])
-    .filter((b) => b.type === "section" && b.text)
-    .map((b) => b.text.text as string);
+  const sectionTexts = sectionTextsOf(blocks);
   assert.ok(sectionTexts.length >= 2, "expected reason + note sections");
   for (const t of sectionTexts) {
     assert.ok(t.length <= SLACK_SECTION_TEXT_MAX, `section text within 3000, got ${t.length}`);
@@ -795,7 +792,7 @@ test("buildItemBlockKit: oversized id/status/author/assignee fields stay within 
     assignee: "Z".repeat(4000),
   };
   const { blocks } = buildItemBlockKit(item, "create", {});
-  const fieldBlocks = (blocks as any[]).filter((b) => b.type === "section" && b.fields);
+  const fieldBlocks = fieldSectionsOf(blocks);
   assert.ok(fieldBlocks.length >= 1, "expected a fields section");
   for (const b of fieldBlocks) {
     assert.ok(b.fields.length <= SLACK_SECTION_FIELDS_MAX, "field count within 10");
@@ -807,7 +804,7 @@ test("buildItemBlockKit: oversized id/status/author/assignee fields stay within 
     }
   }
   // the oversized ones must be visibly truncated, not silently dropped
-  const truncatedFields = fieldBlocks.flatMap((b: any) => b.fields).filter((f: any) => f.text.endsWith("…"));
+  const truncatedFields = fieldBlocks.flatMap((b) => b.fields).filter((f) => f.text.endsWith("…"));
   assert.ok(truncatedFields.length >= 4, "id/status/author/assignee all truncated");
 });
 
@@ -815,8 +812,8 @@ test("buildItemBlockKit: an oversized assignee mention stays within the field li
   const item = { id: "pm-1", title: "ok", type: "Issue", priority: 1 as const, assignee: "bob" };
   // a caller-supplied mention token is interpolated straight into a field
   const { blocks } = buildItemBlockKit(item, "create", { mention: "<@" + "U".repeat(4000) + ">" });
-  const fields = (blocks as any[]).filter((b) => b.type === "section" && b.fields).flatMap((b) => b.fields);
-  const assignee = fields.find((f: any) => f.text.startsWith("*Assignee:*"));
+  const fields = fieldSectionsOf(blocks).flatMap((b) => b.fields);
+  const assignee = fields.find((f) => f.text.startsWith("*Assignee:*"));
   assert.ok(assignee, "assignee field present");
   assert.ok(
     assignee.text.length <= SLACK_SECTION_FIELD_TEXT_MAX,
@@ -827,9 +824,9 @@ test("buildItemBlockKit: an oversized assignee mention stays within the field li
 test("buildDigestBlockKit: counts grid fields stay within the field limit", () => {
   const now = new Date().toISOString();
   const items = [{ id: "pm-a", title: "t", type: "Issue", priority: 1 as const, status: "open", updated_at: now }];
-  const summary = aggregateDigest(items as any, Date.now() - 86_400_000, "last 24 hours");
-  const { blocks } = buildDigestBlockKit(summary as any);
-  for (const b of (blocks as any[]).filter((x) => x.type === "section" && x.fields)) {
+  const summary = aggregateDigest(items, Date.now() - 86_400_000, "last 24 hours");
+  const { blocks } = buildDigestBlockKit(summary);
+  for (const b of fieldSectionsOf(blocks)) {
     assert.ok(b.fields.length <= SLACK_SECTION_FIELDS_MAX, "digest field count within 10");
     for (const f of b.fields) {
       assert.ok(f.text.length <= SLACK_SECTION_FIELD_TEXT_MAX, "digest field within 2000");
@@ -854,9 +851,7 @@ test("buildDigestBlockKit: oversized bucket list stays within section limit", ()
   const summary = aggregateDigest(items, 0, "today");
   const { blocks } = buildDigestBlockKit(summary);
 
-  const sectionTexts = (blocks as any[])
-    .filter((b) => b.type === "section" && b.text)
-    .map((b) => b.text.text as string);
+  const sectionTexts = sectionTextsOf(blocks);
   for (const t of sectionTexts) {
     assert.ok(t.length <= SLACK_SECTION_TEXT_MAX, `digest section within 3000, got ${t.length}`);
   }

@@ -1,10 +1,13 @@
 /** Destination authorization and ambiguity holds must agree at the writer-fenced claim boundary. */
+import { boundaries, eachBoundary } from "./support/outbox.ts";
+import { isolateGit } from "./support/environment.ts";
+import { listenWebhook } from "./support/webhook.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { init } from "@unbrained/pm-cli/sdk";
 import http from "node:http";
 import { decode } from "@toon-format/toon";
@@ -12,23 +15,29 @@ import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import extension, { SlackOutbox, migrateSlackDestinations, slackDestination } from "../index.ts";
 import type { OutboxReport, CoalescingReport } from "../index.ts";
 import { parseDestinationMigrationInput, runDestinationMigration } from "../destination-migration.ts";
-import { assertMigrationDestinationHold } from "./helpers/destination-hold-scenario.ts";
+import { assertAmbiguousRow, assertMigrationDestinationHold } from "./helpers/destination-hold-scenario.ts";
 
 /** Use a real non-git SDK tracker with git discovery and the git executable unavailable. */
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "slack-destination-claim-"));
   const pmRoot = join(directory, ".agents", "pm");
-  const savedPath = process.env.PATH; const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
-  process.env.PATH = directory; process.env.GIT_CEILING_DIRECTORIES = tmpdir();
-  t.after(() => {
-    if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
-    if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
+  const restore = isolateGit(directory, tmpdir());
+  t.after(() => { restore();
     rmSync(directory, { recursive: true, force: true });
   });
   await init("destination-claim", { defaults: true, agentGuidance: "skip" }, { cwd: directory, pmRoot, noExtensions: true });
   const box = new SlackOutbox(pmRoot); box.enable({ events: ["create", "close", "block", "cancel", "open", "start", "unblock", "reopen"], minPriority: 4 }); t.after(() => box.close());
   const db = (box as unknown as { db: DatabaseSync }).db;
   return { box, db, pmRoot };
+}
+
+/** Bind the two named destinations for registration and migration tests. */
+function bindRoutes(pmRoot: string, base = "http://127.0.0.1:1") {
+  const source = slackDestination(`${base}/source`);
+  const target = slackDestination(`${base}/target`);
+  migrateSlackDestinations(pmRoot, { action: "bind", alias: "source", destination: source, channel: null, bindingRevision: 0 });
+  migrateSlackDestinations(pmRoot, { action: "bind", alias: "target", destination: target, channel: null, bindingRevision: 1 });
+  return { source, target };
 }
 
 for (const command of ["slack outbox", "slack coalesce"]) {
@@ -49,14 +58,11 @@ for (const command of ["slack outbox", "slack coalesce"]) {
         request.socket.destroy();
       });
     });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    t.after(() => new Promise<void>((done) => server.close(() => done())));
+    await listenWebhook(server, t);
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     process.env.PM_SLACK_WEBHOOK = `${base}/target`; process.env.PM_SLACK_MIN_PRIORITY = "4";
     process.env.PM_SLACK_ROUTES = JSON.stringify([{ match: "close", webhook: `${base}/source` }]); delete process.env.PM_SLACK_CHANNEL;
-    const source = slackDestination(`${base}/source`); const target = slackDestination(`${base}/target`);
-    migrateSlackDestinations(pmRoot, { action: "bind", alias: "source", destination: source, channel: null, bindingRevision: 0 });
-    migrateSlackDestinations(pmRoot, { action: "bind", alias: "target", destination: target, channel: null, bindingRevision: 1 });
+    const { source, target } = bindRoutes(pmRoot, base);
     for (const [revision, destination, at] of [["first", target, 0], ["moving", source, 120000], ["stable", target, 60000]] as const) {
       box.enqueue({ item: "http-hold", event: "close", revision, destination, payload: { text: "Synthetic HTTP notification" }, at, priority: 1 });
     }
@@ -83,29 +89,10 @@ for (const kind of ["plain", "coalesced-urgent", "coalesced-routine"] as const) 
   });
 }
 
-/** Observe actual statement completion without mocking storage or any SDK operation. */
-function boundaries(db: DatabaseSync, checkpoint: (sql: string) => void): () => void {
-  const exec = db.exec; const prepare = db.prepare;
-  db.exec = function (sql) { exec.call(this, sql); checkpoint(sql); };
-  db.prepare = function (sql) {
-    const statement = prepare.call(this, sql);
-    for (const method of ["run", "get", "all"] as const) {
-      const original = statement[method];
-      Object.defineProperty(statement, method, { value: (...args: SQLInputValue[]) => {
-        const result: unknown = Reflect.apply(original, statement, args); checkpoint(sql); return result;
-      } });
-    }
-    return statement;
-  };
-  return () => { db.exec = exec; db.prepare = prepare; };
-}
-
 for (const coalesced of [false, true]) {
   test(`${coalesced ? "coalesced" : "plain"}: a destination changed after candidate discovery is deferred without claiming it`, async (t) => {
     const { box, db, pmRoot } = await fixture(t);
-    const source = slackDestination("http://127.0.0.1:1/source"); const target = slackDestination("http://127.0.0.1:1/target");
-    migrateSlackDestinations(pmRoot, { action: "bind", alias: "source", destination: source, channel: null, bindingRevision: 0 });
-    migrateSlackDestinations(pmRoot, { action: "bind", alias: "target", destination: target, channel: null, bindingRevision: 1 });
+    const { source, target } = bindRoutes(pmRoot);
     box.enqueue({ item: "changed-after-discovery", event: "close", revision: "r1", destination: source, payload: { text: "Synthetic pending event" }, at: 0, priority: 1 });
     const preview = migrateSlackDestinations(pmRoot, { action: "preview", from: "source", to: "target" });
     let changed = false; let sends = 0;
@@ -131,9 +118,7 @@ for (const coalesced of [false, true]) {
     /** One real SQLite interleaving; writer contention is an expected refusal, never a simulated transition. */
     const race = async (context: TestContext, boundary = -1) => {
       const { box, db, pmRoot } = await fixture(context);
-      const source = slackDestination("http://127.0.0.1:1/source"); const target = slackDestination("http://127.0.0.1:1/target");
-      migrateSlackDestinations(pmRoot, { action: "bind", alias: "source", destination: source, channel: null, bindingRevision: 0 });
-      migrateSlackDestinations(pmRoot, { action: "bind", alias: "target", destination: target, channel: null, bindingRevision: 1 });
+      const { source, target } = bindRoutes(pmRoot);
       const first = box.enqueue({ item: "boundary-hold", event: "close", revision: "first", destination: target, payload: { text: "Synthetic first" }, at: 0, priority: 1 });
       const moving = box.enqueue({ item: "boundary-hold", event: "close", revision: "moving", destination: source, payload: { text: "Synthetic moving" }, at: 120000, priority: 1 });
       box.enqueue({ item: "boundary-hold", event: "close", revision: "stable", destination: target, payload: { text: "Synthetic stable" }, at: 60000, priority: 1 });
@@ -159,14 +144,11 @@ for (const coalesced of [false, true]) {
       assert.equal(destinations[0], target);
       assert.equal(destinations.filter((destination) => destination === target).length, 1);
       assert.equal(new Set(destinations).size, destinations.length, "uncertainty holds follow the actual claimed destination across every interleaving");
-      const rows = new Map(box.status(100).rows.map((row) => [row.key, row]));
-      assert.equal(rows.get(first)!.state, "ambiguous");
+      const rows = assertAmbiguousRow(box, first);
       if (moved) { assert.equal(rows.get(moving)!.state, "pending"); assert.equal(rows.get(moving)!.attempts, 0); }
       if (boundary >= 0) assert.ok(count > boundary);
       return count;
     };
-    let count = 0;
-    await t.test("discover executed steps", async (context) => { count = await race(context); });
-    for (let boundary = 0; boundary < count; boundary++) await t.test(`competing migration at step ${boundary}`, async (context) => { await race(context, boundary); });
+    await eachBoundary(t, "competing migration", race);
   });
 }

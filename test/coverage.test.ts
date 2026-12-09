@@ -8,6 +8,10 @@
  * parsing, and HTTP-path coverage. Network-facing code is driven with a real
  * `node:http` server on 127.0.0.1 — no `fetch` monkey-patching.
  */
+import { captureStderr, captureStdout } from "./support/output.ts";
+import { afterCtx, harness } from "./support/extension.ts";
+import { withEnv, withEnvAsync } from "./support/environment.ts";
+import { capturingWebhook, closeWebhook, listenWebhook, localWebhook } from "./support/webhook.ts";
 
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -17,10 +21,9 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { close, create, init } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import type { AfterCommandHookContext, PreflightOverrideContext } from "@unbrained/pm-cli/sdk/authoring";
 
-import extension, { __test__ } from "../index.ts";
+import { __test__ } from "../index.ts";
 
 const {
   loadConfig,
@@ -66,44 +69,6 @@ const {
 // Test helpers
 // ---------------------------------------------------------------------------
 
-/** Save, set, and restore environment variables around a callback. */
-function withEnv(env: Record<string, string | undefined>, fn: () => void): void {
-  const keys = Object.keys(env);
-  const prev: Record<string, string | undefined> = {};
-  for (const k of keys) {
-    prev[k] = process.env[k];
-    if (env[k] === undefined) delete process.env[k];
-    else process.env[k] = env[k]!;
-  }
-  try {
-    fn();
-  } finally {
-    for (const k of keys) {
-      if (prev[k] === undefined) delete process.env[k];
-      else process.env[k] = prev[k];
-    }
-  }
-}
-
-/** Async version of withEnv — awaits the callback before restoring env. */
-async function withEnvAsync(env: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
-  const keys = Object.keys(env);
-  const prev: Record<string, string | undefined> = {};
-  for (const k of keys) {
-    prev[k] = process.env[k];
-    if (env[k] === undefined) delete process.env[k];
-    else process.env[k] = env[k]!;
-  }
-  try {
-    await fn();
-  } finally {
-    for (const k of keys) {
-      if (prev[k] === undefined) delete process.env[k];
-      else process.env[k] = prev[k];
-    }
-  }
-}
-
 /** Reserve and immediately free a port so connection attempts to it fail. */
 function getUnusedPort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -127,29 +92,104 @@ async function makeTempPmRoot(context: TestContext): Promise<string> {
   return join(dir, ".agents", "pm");
 }
 
-/**
- * Activate pm-slack through the real pm host engine and return the harness.
- * Mirrors the helper in smoke.test.ts so command/hook dispatch uses the same
- * validation the CLI runs.
- */
-async function harness() {
-  const created = await createExtensionTestHarness(extension, {
-    name: "pm-slack",
-    capabilities: ["commands", "hooks", "schema", "preflight", "renderers"],
-  });
-  assert.deepEqual(created.activation.failed, [], "activation must not fail");
-  return created;
+type SlackHarness = Awaited<ReturnType<typeof harness>>;
+type CommandResult = Awaited<ReturnType<SlackHarness["runCommand"]>>;
+
+/** Run a Slack command in JSON mode with the same host-dispatch fixture. */
+function runJson(ext: SlackHarness, command: string, options: Record<string, unknown>, pmRoot?: string) {
+  return ext.runCommand({ command, options, ...(pmRoot === undefined ? {} : { pmRoot }), global: { json: true } as never });
 }
 
-/** Build a minimal afterCommand hook context for the harness. */
-function afterCtx(overrides: Partial<AfterCommandHookContext>): AfterCommandHookContext {
-  return {
-    command: "",
-    args: [],
-    pm_root: "",
-    ok: true,
-    ...overrides,
+/** Extract a payload from a successfully handled command. */
+function resultPayload(result: CommandResult): { text: string; blocks: unknown[] } {
+  assert.equal(result.handled, true);
+  return (result.result as { payload: { text: string; blocks: unknown[] } }).payload;
+}
+
+/** Assert that a handled command reports the expected delivery result. */
+function assertPosted(result: CommandResult, posted: boolean): void {
+  assert.equal(result.handled, true);
+  assert.equal((result.result as { posted: boolean }).posted, posted);
+}
+
+/** Match a webhook request failure without depending on the underlying socket error. */
+function requestFailed(err: unknown): boolean {
+  assert.ok(err instanceof Error);
+  assert.match(err.message, /Slack webhook request failed/);
+  return true;
+}
+
+/** Match the invalid custom-format command error. */
+function requiresTemplate(err: unknown): boolean {
+  return err instanceof Error && /--format custom requires --template/.test(err.message);
+}
+
+/** Observe an HTTP refusal and inspect its existing retry receipt. */
+async function assertHttpRefusal(server: http.Server, status: number, check: (error: InstanceType<typeof SlackHttpError>) => void) {
+  const port = await listenWebhook(server);
+  try {
+    await assert.rejects(postToSlackOnce(localWebhook(port), { text: "hi" }), (error: unknown) => {
+      assert.ok(error instanceof SlackHttpError);
+      assert.equal(error.status, status);
+      check(error);
+      return true;
+    });
+  } finally {
+    await closeWebhook(server);
+  }
+}
+
+/** Deliver a real JSON-mode notification and let the caller inspect the command result. */
+async function notifyThrough(server: http.Server, text: string, check: (result: CommandResult) => void) {
+  const port = await listenWebhook(server);
+  try {
+    const ext = await harness();
+    check(await runJson(ext, "slack notify", { text, webhook: localWebhook(port) }));
+    await ext.deactivate();
+  } finally {
+    await closeWebhook(server);
+  }
+}
+
+/** Trigger the real after-command hook while recording diagnostic text. */
+async function captureCreateHook(ext: SlackHarness, result: unknown): Promise<string[]> {
+  const lines: string[] = [];
+  const restore = captureStderr(lines);
+  try {
+    await ext.runHook({ kind: "after_command", context: afterCtx({ command: "create", result }) });
+  } finally { restore(); }
+  return lines;
+}
+
+/** Match a missing webhook refusal and its scenario-specific exit code. */
+function missingWebhook(exitCode: number, message = /No Slack webhook configured/) {
+  return (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, message);
+    assert.equal((error as Error & { exitCode: number }).exitCode, exitCode);
+    return true;
   };
+}
+
+/** Inspect the event selected by the real command dispatcher. */
+function assertCreateSelected(result: CommandResult): void {
+  assert.equal(result.handled, true);
+  assert.equal((result.result as { event: string }).event, "create");
+}
+
+/** Run a human preview while recording its filter annotation. */
+async function previewDiagnostics(ext: SlackHarness, options: Record<string, unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const restore = captureStderr(lines);
+  try {
+    await ext.runCommand({ command: "slack test", options, global: { json: false } as never });
+  } finally { restore(); }
+  return lines;
+}
+
+/** Set the loopback route for a hook test without inheriting ambient routes. */
+function hookWebhook(port: number) {
+  return { PM_SLACK_WEBHOOK: localWebhook(port), PM_SLACK_ROUTES: undefined };
 }
 
 /** Build a preflight context for the harness. */
@@ -192,14 +232,13 @@ test("loadConfig: invalid webhook URL disables notifications", () => {
   withEnv({ PM_SLACK_WEBHOOK: "not-a-url", PM_SLACK_ROUTES: undefined }, () => {
     __resetWarnState();
     const lines: string[] = [];
-    const orig = console.error;
-    console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
+    const restore = captureStderr(lines);
     try {
       const config = loadConfig();
       assert.equal(config, null, "invalid webhook → null");
       assert.ok(lines.some((l) => l.includes("not a valid URL")), "must warn about invalid URL");
     } finally {
-      console.error = orig;
+      restore();
     }
   });
 });
@@ -361,34 +400,18 @@ test("postToSlackOnce: non-2xx response rejects with SlackHttpError carrying sta
     res.writeHead(429, { "retry-after": "2" });
     res.end("rate_limited");
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
-  try {
-    await assert.rejects(
-      postToSlackOnce(`http://127.0.0.1:${port}/hook`, { text: "hi" }),
-      (err: unknown) => {
-        assert.ok(err instanceof SlackHttpError);
-        assert.equal((err as InstanceType<typeof SlackHttpError>).status, 429);
-        assert.equal((err as InstanceType<typeof SlackHttpError>).retryAfterMs, 2000);
-        assert.match((err as Error).message, /429/);
-        return true;
-      },
-    );
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-  }
+  await assertHttpRefusal(server, 429, (error) => {
+    assert.equal(error.retryAfterMs, 2000);
+    assert.match(error.message, /429/);
+  });
 });
 
 test("postToSlackOnce: connection refused triggers req.on(error)", async () => {
   // Reserve and free a port so we know nothing is listening on it.
   const port = await getUnusedPort();
   await assert.rejects(
-    postToSlackOnce(`http://127.0.0.1:${port}/hook`, { text: "hi" }),
-    (err: unknown) => {
-      assert.ok(err instanceof Error);
-      assert.match((err as Error).message, /Slack webhook request failed/);
-      return true;
-    },
+    postToSlackOnce(localWebhook(port), { text: "hi" }),
+    requestFailed,
   );
 });
 
@@ -397,21 +420,9 @@ test("postToSlackOnce: 500 response with Retry-After date header", async () => {
     res.writeHead(503, { "retry-after": new Date(Date.now() + 3000).toUTCString() });
     res.end("unavailable");
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
-  try {
-    await assert.rejects(
-      postToSlackOnce(`http://127.0.0.1:${port}/hook`, { text: "hi" }),
-      (err: unknown) => {
-        assert.ok(err instanceof SlackHttpError);
-        assert.equal((err as InstanceType<typeof SlackHttpError>).status, 503);
-        assert.ok((err as InstanceType<typeof SlackHttpError>).retryAfterMs !== undefined);
-        return true;
-      },
-    );
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-  }
+  await assertHttpRefusal(server, 503, (error) => {
+    assert.ok(error.retryAfterMs !== undefined);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -430,23 +441,11 @@ test("postToSlack retries on 429 then succeeds via slack notify command", async 
       res.end("ok");
     }
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
-  const webhookUrl = `http://127.0.0.1:${port}/hook`;
-  try {
-    const ext = await harness();
-    const result = await ext.runCommand({
-      command: "slack notify",
-      options: { text: "Hello", webhook: webhookUrl },
-      global: { json: true } as never,
-    });
+  await notifyThrough(server, "Hello", (result) => {
     assert.equal(result.handled, true);
     assert.ok((result.result as { posted: boolean }).posted);
     assert.equal(calls, 2, "first attempt 429, second succeeds");
-    await ext.deactivate();
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-  }
+  });
 });
 
 test("postToSlack exhausts retries on persistent 500 and re-throws", async () => {
@@ -454,24 +453,11 @@ test("postToSlack exhausts retries on persistent 500 and re-throws", async () =>
     res.writeHead(500);
     res.end("error");
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
-  const webhookUrl = `http://127.0.0.1:${port}/hook`;
-  try {
-    const ext = await harness();
-    const result = await ext.runCommand({
-      command: "slack notify",
-      options: { text: "Hello", webhook: webhookUrl },
-      global: { json: true } as never,
-    });
-    assert.equal(result.handled, true);
-    // The notify handler catches network failures and returns posted:false
-    assert.equal((result.result as { posted: boolean }).posted, false);
+  await notifyThrough(server, "Hello", (result) => {
+    // Notify handles network failure and returns posted:false.
+    assertPosted(result, false);
     assert.ok((result.result as { error: string }).error);
-    await ext.deactivate();
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-  }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -488,12 +474,7 @@ test("slack digest reads store items from a temp pm root (dry-run)", async (t) =
   writeFileSync(join(pmRoot, "features", "readme.txt"), "not an item");
 
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack digest",
-    options: { "dry-run": true, days: "1" },
-    pmRoot,
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack digest", { "dry-run": true, days: "1" }, pmRoot);
   assert.equal(result.handled, true);
   const res = result.result as { dryRun: boolean; counts: { created: number; closed: number }; total: number };
   assert.equal(res.dryRun, true);
@@ -550,18 +531,11 @@ test("afterCommand hook: no-op when no webhook configured", async () => {
 });
 
 test("afterCommand hook: posts notification on create event", async () => {
-  let received = "";
-  const server = http.createServer((req, res) => {
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => { received += chunk; });
-    req.on("end", () => { res.writeHead(200); res.end("ok"); });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
+  const { server, port, body } = await capturingWebhook();
   try {
     const ext = await harness();
     await withEnvAsync(
-      { PM_SLACK_WEBHOOK: `http://127.0.0.1:${port}/hook`, PM_SLACK_ROUTES: undefined },
+      hookWebhook(port),
       async () => {
         const warnings = await ext.runHook({
           kind: "after_command",
@@ -572,14 +546,14 @@ test("afterCommand hook: posts notification on create event", async () => {
         });
         assert.deepEqual(warnings, [], "hook must not produce warnings on a clean post");
         // Wait a tick for the async post (the hook is fire-and-forget)
-        assert.ok(received.length > 0, "payload must be posted");
-        const payload = JSON.parse(received);
+        assert.ok(body().length > 0, "payload must be posted");
+        const payload = JSON.parse(body());
         assert.ok(payload.text.includes("New feature"), "notification includes item title");
       },
     );
     await ext.deactivate();
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await closeWebhook(server);
   }
 });
 
@@ -588,20 +562,7 @@ test("afterCommand hook: event filtered by PM_SLACK_EVENTS", async () => {
   await withEnvAsync(
     { PM_SLACK_WEBHOOK: "http://127.0.0.1:1/hook", PM_SLACK_EVENTS: "close", PM_SLACK_ROUTES: undefined },
     async () => {
-      const lines: string[] = [];
-      const orig = console.error;
-      console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
-      try {
-        await ext.runHook({
-          kind: "after_command",
-          context: afterCtx({
-            command: "create",
-            result: { item: { id: "x", title: "T" } },
-          }),
-        });
-      } finally {
-        console.error = orig;
-      }
+      const lines = await captureCreateHook(ext, { item: { id: "x", title: "T" } });
       assert.ok(lines.some((l) => l.includes("filtered by PM_SLACK_EVENTS")), "must log filter reason");
     },
   );
@@ -611,39 +572,18 @@ test("afterCommand hook: event filtered by PM_SLACK_EVENTS", async () => {
 test("afterCommand hook: no item extracted → skip", async () => {
   const ext = await harness();
   await withEnvAsync({ PM_SLACK_WEBHOOK: "http://127.0.0.1:1/hook", PM_SLACK_ROUTES: undefined }, async () => {
-    const lines: string[] = [];
-    const orig = console.error;
-    console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
-    try {
-      await ext.runHook({
-        kind: "after_command",
-        context: afterCtx({ command: "create", result: {} }),
-      });
-    } finally {
-      console.error = orig;
-    }
+    const lines = await captureCreateHook(ext, {});
     assert.ok(lines.some((l) => l.includes("Could not extract item")), "must log extraction failure");
   });
   await ext.deactivate();
 });
 
 test("afterCommand hook: priority below minimum → skip", async () => {
-  const ext = await harness();await withEnvAsync(    { PM_SLACK_WEBHOOK: "http://127.0.0.1:1/hook", PM_SLACK_MIN_PRIORITY: "1", PM_SLACK_ROUTES: undefined },
+  const ext = await harness();
+  await withEnvAsync(
+    { PM_SLACK_WEBHOOK: "http://127.0.0.1:1/hook", PM_SLACK_MIN_PRIORITY: "1", PM_SLACK_ROUTES: undefined },
     async () => {
-      const lines: string[] = [];
-      const orig = console.error;
-      console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
-      try {
-        await ext.runHook({
-          kind: "after_command",
-          context: afterCtx({
-            command: "create",
-            result: { item: { id: "x", title: "T", priority: 4 } },
-          }),
-        });
-      } finally {
-        console.error = orig;
-      }
+      const lines = await captureCreateHook(ext, { item: { id: "x", title: "T", priority: 4 } });
       assert.ok(lines.some((l) => l.includes("below minimum")), "must log priority skip");
     },
   );
@@ -660,20 +600,7 @@ test("afterCommand hook: no route resolved → skip", async () => {
     },
     async () => {
       __resetWarnState();
-      const lines: string[] = [];
-      const orig = console.error;
-      console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
-      try {
-        await ext.runHook({
-          kind: "after_command",
-          context: afterCtx({
-            command: "create",
-            result: { item: { id: "x", title: "T" } },
-          }),
-        });
-      } finally {
-        console.error = orig;
-      }
+      const lines = await captureCreateHook(ext, { item: { id: "x", title: "T" } });
       assert.ok(lines.some((l) => l.includes("No webhook resolved")), "must log no-route skip");
     },
   );
@@ -704,11 +631,7 @@ test("afterCommand hook: hook error is swallowed (never throws)", async () => {
 
 test("slack notify --dry-run: prints message and payload without posting", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: { text: "Release shipped", "dry-run": true },
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack notify", { text: "Release shipped", "dry-run": true });
   assert.equal(result.handled, true);
   const res = result.result as { dryRun: boolean; event: string; format: string };
   assert.equal(res.dryRun, true);
@@ -732,11 +655,7 @@ test("slack notify: no title or text → CommandError", async () => {
 
 test("slack notify: --filter that does not match → filtered result", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: { title: "Bug fix", type: "Bug", on: "close", filter: "type:Feature", "dry-run": true },
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack notify", { title: "Bug fix", type: "Bug", on: "close", filter: "type:Feature", "dry-run": true });
   assert.equal(result.handled, true);
   const res = result.result as { filtered: boolean };
   assert.equal(res.filtered, true);
@@ -746,28 +665,20 @@ test("slack notify: --filter that does not match → filtered result", async () 
 test("slack notify: --format custom without --template → CommandError", async () => {
   const ext = await harness();
   await assert.rejects(
-    ext.runCommand({
-      command: "slack notify",
-      options: { title: "Deploy", format: "custom", "dry-run": true },
-      global: { json: true } as never,
-    }),
-    (err: unknown) => err instanceof Error && /\-\-format custom requires \-\-template/.test((err as Error).message),
+    runJson(ext, "slack notify", { title: "Deploy", format: "custom", "dry-run": true }),
+    requiresTemplate,
   );
   await ext.deactivate();
 });
 
 test("slack notify: --format custom with --template dry-run", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: {
+  const result = await runJson(ext, "slack notify", {
       title: "Deploy",
       format: "custom",
       template: "{emoji} {title} ({id}) {event}",
       "dry-run": true,
-    },
-    global: { json: true } as never,
-  });
+    });
   assert.equal(result.handled, true);
   const res = result.result as { dryRun: boolean; format: string; payload: { text: string } };
   assert.equal(res.format, "custom");
@@ -777,11 +688,7 @@ test("slack notify: --format custom with --template dry-run", async () => {
 
 test("slack notify: --thread adds thread_ts to payload", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: { text: "Threaded reply", thread: "1700000000.000100", "dry-run": true },
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack notify", { text: "Threaded reply", thread: "1700000000.000100", "dry-run": true });
   assert.equal(result.handled, true);
   const res = result.result as { thread_ts: string };
   assert.equal(res.thread_ts, "1700000000.000100");
@@ -790,34 +697,25 @@ test("slack notify: --thread adds thread_ts to payload", async () => {
 
 test("slack notify: --mention-map resolves assignee mention in dry-run", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: {
+  const result = await runJson(ext, "slack notify", {
       title: "Auth",
       assignee: "alice",
       "mention-map": "alice=U123",
       "dry-run": true,
-    },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  const payload = (result.result as { payload: { text: string; blocks: unknown[] } }).payload;
+    });
+  const payload = resultPayload(result);
   assert.ok(payload.text.includes("<@U123>"), "mention map resolves to @U123");
   await ext.deactivate();
 });
 
 test("slack notify: --channel-override redirects event to different channel", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: {
+  const result = await runJson(ext, "slack notify", {
       title: "Hotfix",
       on: "close",
       "channel-override": "close=#incidents",
       "dry-run": true,
-    },
-    global: { json: true } as never,
-  });
+    });
   assert.equal(result.handled, true);
   const res = result.result as { channel: string };
   assert.equal(res.channel, "#incidents");
@@ -826,44 +724,27 @@ test("slack notify: --channel-override redirects event to different channel", as
 
 test("slack notify: --url adds action button link in dry-run blockkit payload", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: {
+  const result = await runJson(ext, "slack notify", {
       title: "Feature",
       url: "https://github.com/unbraind/pm-slack/issues/1",
       "dry-run": true,
-    },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  const payload = (result.result as { payload: { blocks: unknown[] } }).payload;
+    });
+  const payload = resultPayload(result);
   const json = JSON.stringify(payload.blocks);
   assert.ok(json.includes("View on GitHub"), "github URL shows 'View on GitHub' button");
   await ext.deactivate();
 });
 
 test("slack notify: real post to local server succeeds", async () => {
-  let received = "";
-  const server = http.createServer((req, res) => {
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => { received += chunk; });
-    req.on("end", () => { res.writeHead(200); res.end("ok"); });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
+  const { server, port, body } = await capturingWebhook();
   try {
     const ext = await harness();
-    const result = await ext.runCommand({
-      command: "slack notify",
-      options: { text: "Hello team", webhook: `http://127.0.0.1:${port}/hook` },
-      global: { json: true } as never,
-    });
-    assert.equal(result.handled, true);
-    assert.equal((result.result as { posted: boolean }).posted, true);
-    assert.ok(JSON.parse(received).text.includes("Hello team"));
+    const result = await runJson(ext, "slack notify", { text: "Hello team", webhook: localWebhook(port) });
+    assertPosted(result, true);
+    assert.ok(JSON.parse(body()).text.includes("Hello team"));
     await ext.deactivate();
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await closeWebhook(server);
   }
 });
 
@@ -871,17 +752,8 @@ test("slack notify: non-dry-run without webhook → CommandError", async () => {
   const ext = await harness();
   await withEnvAsync({ PM_SLACK_WEBHOOK: undefined, PM_SLACK_ROUTES: undefined }, async () => {
     await assert.rejects(
-      ext.runCommand({
-        command: "slack notify",
-        options: { text: "Hello" },
-        global: { json: true } as never,
-      }),
-      (err: unknown) => {
-        assert.ok(err instanceof Error);
-        assert.match((err as Error).message, /No Slack webhook configured/);
-        assert.equal((err as unknown as { exitCode: number }).exitCode, EXIT_CODE.USAGE);
-        return true;
-      },
+      runJson(ext, "slack notify", { text: "Hello" }),
+      missingWebhook(EXIT_CODE.USAGE),
     );
   });
   await ext.deactivate();
@@ -890,25 +762,16 @@ test("slack notify: non-dry-run without webhook → CommandError", async () => {
 test("slack notify: network failure returns posted:false (does not throw)", async () => {
   const ext = await harness();
   const port = await getUnusedPort();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: { text: "Hello", webhook: `http://127.0.0.1:${port}/hook` },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  assert.equal((result.result as { posted: boolean }).posted, false);
+  const result = await runJson(ext, "slack notify", { text: "Hello", webhook: localWebhook(port) });
+  assertPosted(result, false);
   assert.ok((result.result as { error: string }).error);
   await ext.deactivate();
 });
 
 test("slack notify: human-mode dry-run writes to stdout", async () => {
   const ext = await harness();
-  const origWrite = process.stdout.write.bind(process.stdout);
   const chunks: string[] = [];
-  process.stdout.write = ((chunk: string | Uint8Array) => {
-    chunks.push(String(chunk));
-    return true;
-  }) as typeof process.stdout.write;
+  const restore = captureStdout(chunks);
   try {
     const result = await ext.runCommand({
       command: "slack notify",
@@ -919,7 +782,7 @@ test("slack notify: human-mode dry-run writes to stdout", async () => {
     const output = chunks.join("");
     assert.ok(output.includes("Human mode"), "dry-run prints message to stdout");
   } finally {
-    process.stdout.write = origWrite;
+    restore();
   }
   await ext.deactivate();
 });
@@ -930,11 +793,7 @@ test("slack notify: human-mode dry-run writes to stdout", async () => {
 
 test("slack test: default preview returns payload for create event", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: {},
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack test", {});
   assert.equal(result.handled, true);
   const res = result.result as { preview: boolean; event: string; format: string };
   assert.equal(res.preview, true);
@@ -945,11 +804,7 @@ test("slack test: default preview returns payload for create event", async () =>
 
 test("slack test: --on close preview with filter", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { on: "close", filter: "type:Issue" },
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack test", { on: "close", filter: "type:Issue" });
   assert.equal(result.handled, true);
   const res = result.result as { event: string; filtered: boolean };
   assert.equal(res.event, "close");
@@ -960,23 +815,15 @@ test("slack test: --on close preview with filter", async () => {
 test("slack test: --format custom without --template → CommandError", async () => {
   const ext = await harness();
   await assert.rejects(
-    ext.runCommand({
-      command: "slack test",
-      options: { format: "custom" },
-      global: { json: true } as never,
-    }),
-    (err: unknown) => err instanceof Error && /\-\-format custom requires \-\-template/.test((err as Error).message),
+    runJson(ext, "slack test", { format: "custom" }),
+    requiresTemplate,
   );
   await ext.deactivate();
 });
 
 test("slack test: --format custom with --template", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { format: "custom", template: "{emoji} {title} ({id}) {event}", on: "close" },
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack test", { format: "custom", template: "{emoji} {title} ({id}) {event}", on: "close" });
   assert.equal(result.handled, true);
   const res = result.result as { format: string; payload: { text: string } };
   assert.equal(res.format, "custom");
@@ -986,11 +833,7 @@ test("slack test: --format custom with --template", async () => {
 
 test("slack test: --channel-override redirects event channel", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { on: "close", "channel-override": "close=#releases" },
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack test", { on: "close", "channel-override": "close=#releases" });
   assert.equal(result.handled, true);
   assert.equal((result.result as { channel: string }).channel, "#releases");
   await ext.deactivate();
@@ -998,26 +841,16 @@ test("slack test: --channel-override redirects event channel", async () => {
 
 test("slack test: --mention-assignee resolves sample assignee", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { on: "start", "mention-assignee": true, "mention-map": "frank=U999" },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  const payload = (result.result as { payload: { text: string; blocks: unknown[] } }).payload;
+  const result = await runJson(ext, "slack test", { on: "start", "mention-assignee": true, "mention-map": "frank=U999" });
+  const payload = resultPayload(result);
   assert.ok(payload.text.includes("<@U999>"), "mention resolved from map");
   await ext.deactivate();
 });
 
 test("slack test: --url overrides the sample URL", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { url: "https://example.com/custom" },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  const payload = (result.result as { payload: { blocks: unknown[] } }).payload;
+  const result = await runJson(ext, "slack test", { url: "https://example.com/custom" });
+  const payload = resultPayload(result);
   const json = JSON.stringify(payload.blocks);
   assert.ok(json.includes("Open item"), "non-github URL shows 'Open item' button");
   assert.ok(json.includes("example.com/custom"));
@@ -1026,12 +859,8 @@ test("slack test: --url overrides the sample URL", async () => {
 
 test("slack test: human-mode prints preview to stdout", async () => {
   const ext = await harness();
-  const origWrite = process.stdout.write.bind(process.stdout);
   const chunks: string[] = [];
-  process.stdout.write = ((chunk: string | Uint8Array) => {
-    chunks.push(String(chunk));
-    return true;
-  }) as typeof process.stdout.write;
+  const restore = captureStdout(chunks);
   try {
     const result = await ext.runCommand({
       command: "slack test",
@@ -1042,20 +871,15 @@ test("slack test: human-mode prints preview to stdout", async () => {
     const output = chunks.join("");
     assert.ok(output.includes("Dashboard redesign"), "preview prints sample title to stdout");
   } finally {
-    process.stdout.write = origWrite;
+    restore();
   }
   await ext.deactivate();
 });
 
 test("slack test: --title overrides sample title", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { on: "create", title: "Custom title" },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  const payload = (result.result as { payload: { text: string; blocks: unknown[] } }).payload;
+  const result = await runJson(ext, "slack test", { on: "create", title: "Custom title" });
+  const payload = resultPayload(result);
   assert.ok(payload.text.includes("Custom title"));
   await ext.deactivate();
 });
@@ -1067,12 +891,7 @@ test("slack test: --title overrides sample title", async () => {
 test("slack digest --dry-run: empty store yields zero counts", async (t) => {
   const pmRoot = await makeTempPmRoot(t);
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack digest",
-    options: { "dry-run": true, days: "7" },
-    pmRoot,
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack digest", { "dry-run": true, days: "7" }, pmRoot);
   assert.equal(result.handled, true);
   const res = result.result as { dryRun: boolean; total: number; counts: { created: number } };
   assert.equal(res.dryRun, true);
@@ -1084,11 +903,7 @@ test("slack digest --dry-run: empty store yields zero counts", async (t) => {
 test("slack digest: --days must be a positive integer → CommandError", async () => {
   const ext = await harness();
   await assert.rejects(
-    ext.runCommand({
-      command: "slack digest",
-      options: { "dry-run": true, days: "0" },
-      global: { json: true } as never,
-    }),
+    runJson(ext, "slack digest", { "dry-run": true, days: "0" }),
     (err: unknown) => {
       assert.ok(err instanceof Error);
       assert.match((err as Error).message, /--days must be a positive integer/);
@@ -1102,11 +917,7 @@ test("slack digest: --days must be a positive integer → CommandError", async (
 test("slack digest: --format custom → CommandError", async () => {
   const ext = await harness();
   await assert.rejects(
-    ext.runCommand({
-      command: "slack digest",
-      options: { "dry-run": true, format: "custom" },
-      global: { json: true } as never,
-    }),
+    runJson(ext, "slack digest", { "dry-run": true, format: "custom" }),
     (err: unknown) => err instanceof Error && /slack digest supports only/.test((err as Error).message),
   );
   await ext.deactivate();
@@ -1117,12 +928,7 @@ test("slack digest: --since overrides --days", async (t) => {
   await create({ type: "Task", title: "Recent task" }, { pmRoot, noExtensions: true });
   const ext = await harness();
   // A future --since excludes today even though --days would include it.
-  const result = await ext.runCommand({
-    command: "slack digest",
-    options: { "dry-run": true, since: new Date(Date.now() + 86400000).toISOString(), days: "7" },
-    pmRoot,
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack digest", { "dry-run": true, since: new Date(Date.now() + 86400000).toISOString(), days: "7" }, pmRoot);
   assert.equal(result.handled, true);
   assert.equal((result.result as { total: number }).total, 0, "since takes precedence over days");
   await ext.deactivate();
@@ -1131,41 +937,23 @@ test("slack digest: --since overrides --days", async (t) => {
 test("slack digest: --thread adds thread_ts to payload", async (t) => {
   const pmRoot = await makeTempPmRoot(t);
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack digest",
-    options: { "dry-run": true, thread: "1700000000.000100" },
-    pmRoot,
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack digest", { "dry-run": true, thread: "1700000000.000100" }, pmRoot);
   assert.equal(result.handled, true);
   assert.equal((result.result as { thread_ts: string }).thread_ts, "1700000000.000100");
   await ext.deactivate();
 });
 
 test("slack digest: real post to local server succeeds", async (t) => {
-  let received = "";
-  const server = http.createServer((req, res) => {
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => { received += chunk; });
-    req.on("end", () => { res.writeHead(200); res.end("ok"); });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
+  const { server, port, body } = await capturingWebhook();
   const pmRoot = await makeTempPmRoot(t);
   try {
     const ext = await harness();
-    const result = await ext.runCommand({
-      command: "slack digest",
-      options: { webhook: `http://127.0.0.1:${port}/hook`, days: "1" },
-      pmRoot,
-      global: { json: true } as never,
-    });
-    assert.equal(result.handled, true);
-    assert.equal((result.result as { posted: boolean }).posted, true);
-    assert.ok(JSON.parse(received).text.includes("activity digest"));
+    const result = await runJson(ext, "slack digest", { webhook: localWebhook(port), days: "1" }, pmRoot);
+    assertPosted(result, true);
+    assert.ok(JSON.parse(body()).text.includes("activity digest"));
     await ext.deactivate();
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await closeWebhook(server);
   }
 });
 
@@ -1174,18 +962,8 @@ test("slack digest: non-dry-run without webhook → CommandError", async (t) => 
   const ext = await harness();
   await withEnvAsync({ PM_SLACK_WEBHOOK: undefined, PM_SLACK_ROUTES: undefined }, async () => {
     await assert.rejects(
-      ext.runCommand({
-        command: "slack digest",
-        options: { days: "7" },
-        pmRoot,
-        global: { json: true } as never,
-      }),
-      (err: unknown) => {
-        assert.ok(err instanceof Error);
-        assert.match((err as Error).message, /No Slack webhook configured/);
-        assert.equal((err as unknown as { exitCode: number }).exitCode, EXIT_CODE.USAGE);
-        return true;
-      },
+      runJson(ext, "slack digest", { days: "7" }, pmRoot),
+      missingWebhook(EXIT_CODE.USAGE),
     );
   });
   await ext.deactivate();
@@ -1196,18 +974,12 @@ test("slack digest: post failure throws CommandError", async (t) => {
     res.writeHead(400);
     res.end("bad webhook");
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
+  const port = await listenWebhook(server);
   const pmRoot = await makeTempPmRoot(t);
   try {
     const ext = await harness();
     await assert.rejects(
-      ext.runCommand({
-        command: "slack digest",
-        options: { webhook: `http://127.0.0.1:${port}/hook`, days: "1" },
-        pmRoot,
-        global: { json: true } as never,
-      }),
+      runJson(ext, "slack digest", { webhook: localWebhook(port), days: "1" }, pmRoot),
       (err: unknown) => {
         assert.ok(err instanceof Error);
         assert.match((err as Error).message, /Failed to post digest to Slack/);
@@ -1217,19 +989,15 @@ test("slack digest: post failure throws CommandError", async (t) => {
     );
     await ext.deactivate();
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await closeWebhook(server);
   }
 });
 
 test("slack digest: human-mode dry-run writes to stdout", async (t) => {
   const pmRoot = await makeTempPmRoot(t);
   const ext = await harness();
-  const origWrite = process.stdout.write.bind(process.stdout);
   const chunks: string[] = [];
-  process.stdout.write = ((chunk: string | Uint8Array) => {
-    chunks.push(String(chunk));
-    return true;
-  }) as typeof process.stdout.write;
+  const restore = captureStdout(chunks);
   try {
     const result = await ext.runCommand({
       command: "slack digest",
@@ -1241,7 +1009,7 @@ test("slack digest: human-mode dry-run writes to stdout", async (t) => {
     const output = chunks.join("");
     assert.ok(output.includes("activity digest"), "digest dry-run prints to stdout");
   } finally {
-    process.stdout.write = origWrite;
+    restore();
   }
   await ext.deactivate();
 });
@@ -1288,15 +1056,14 @@ test("parseFormat: 'rich' alias maps to blockkit", () => {
 
 test("parseRoutes: non-object entries and entries with non-string match are skipped", () => {
   const lines: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
+  const restore = captureStderr(lines);
   try {
   // null entry, number entry, entry with non-string match
   const rules = parseRoutes('[null, 42, {"match": 123}, {"match": "  ", "channel": "#x"}, {"match": "ok", "channel": "#y"}]');
   assert.equal(rules.length, 1);
   assert.equal(rules[0].match, "ok");
   } finally {
-    console.error = orig;
+    restore();
   }
 });
 
@@ -1512,12 +1279,11 @@ test("postToSlackOnce: http protocol uses port 80 default, https uses 443", asyn
     res.writeHead(200);
     res.end("ok");
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
+  const port = await listenWebhook(server);
   try {
-    await postToSlackOnce(`http://127.0.0.1:${port}/hook`, { text: "ok" });
+    await postToSlackOnce(localWebhook(port), { text: "ok" });
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await closeWebhook(server);
   }
 });
 
@@ -1545,12 +1311,7 @@ test("slack digest rejects unreadable items instead of silently skipping them", 
     ["id: pm-good", 'title: "Good"', "type: Task", "status: open", `created_at: "${new Date().toISOString()}"`].join("\n"),
   );
   const ext = await harness();
-  await assert.rejects(ext.runCommand({
-    command: "slack digest",
-    options: { "dry-run": true, days: "1" },
-    pmRoot,
-    global: { json: true } as never,
-  }), /read|complete|unreadable/i);
+  await assert.rejects(runJson(ext, "slack digest", { "dry-run": true, days: "1" }, pmRoot), /read|complete|unreadable/i);
   await ext.deactivate();
 });
 
@@ -1568,17 +1329,8 @@ test("slack notify: routes-only config without --webhook hits defensive guard", 
     async () => {
       __resetWarnState();
       await assert.rejects(
-        ext.runCommand({
-          command: "slack notify",
-          options: { text: "Hello" },
-          global: { json: true } as never,
-        }),
-        (err: unknown) => {
-          assert.ok(err instanceof Error);
-          assert.match((err as Error).message, /No Slack webhook configured for `slack notify`/);
-          assert.equal((err as unknown as { exitCode: number }).exitCode, EXIT_CODE.USAGE);
-          return true;
-        },
+        runJson(ext, "slack notify", { text: "Hello" }),
+        missingWebhook(EXIT_CODE.USAGE, /No Slack webhook configured for `slack notify`/),
       );
     },
   );
@@ -1600,18 +1352,8 @@ test("slack digest: routes-only config without --webhook hits defensive guard", 
     async () => {
       __resetWarnState();
       await assert.rejects(
-        ext.runCommand({
-          command: "slack digest",
-          options: { days: "7" },
-          pmRoot,
-          global: { json: true } as never,
-        }),
-        (err: unknown) => {
-          assert.ok(err instanceof Error);
-          assert.match((err as Error).message, /No Slack webhook configured/);
-          assert.equal((err as unknown as { exitCode: number }).exitCode, EXIT_CODE.GENERIC_FAILURE);
-          return true;
-        },
+        runJson(ext, "slack digest", { days: "7" }, pmRoot),
+        missingWebhook(EXIT_CODE.GENERIC_FAILURE),
       );
     },
   );
@@ -1625,8 +1367,7 @@ test("slack digest: routes-only config without --webhook hits defensive guard", 
 test("slack notify: human-mode filtered notification logs to stderr", async () => {
   const ext = await harness();
   const lines: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
+  const restore = captureStderr(lines);
   try {
     const result = await ext.runCommand({
       command: "slack notify",
@@ -1635,7 +1376,7 @@ test("slack notify: human-mode filtered notification logs to stderr", async () =
     });
     assert.equal(result.handled, true);
   } finally {
-    console.error = orig;
+    restore();
   }
   assert.ok(lines.some((l) => l.includes("filtered out")), "filtered notification logged to stderr");
   await ext.deactivate();
@@ -1657,23 +1398,10 @@ test("postToSlack retries on socket hang up then succeeds via slack notify", asy
       res.end("ok");
     }
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
-  const webhookUrl = `http://127.0.0.1:${port}/hook`;
-  try {
-    const ext = await harness();
-    const result = await ext.runCommand({
-      command: "slack notify",
-      options: { text: "Retry me", webhook: webhookUrl },
-      global: { json: true } as never,
-    });
-    assert.equal(result.handled, true);
-    assert.equal((result.result as { posted: boolean }).posted, true);
+  await notifyThrough(server, "Retry me", (result) => {
+    assertPosted(result, true);
     assert.ok(calls >= 2, "first attempt failed, second succeeded");
-    await ext.deactivate();
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-  }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1714,11 +1442,10 @@ test("postToSlackOnce: timeout fires on a server that never responds", async () 
     // Intentionally never call res.end() — let the timeout fire.
     req.resume(); // drain the request body
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
+  const port = await listenWebhook(server);
   try {
     await assert.rejects(
-      postToSlackOnce(`http://127.0.0.1:${port}/hook`, { text: "will timeout" }),
+      postToSlackOnce(localWebhook(port), { text: "will timeout" }),
       (err: unknown) => {
         assert.ok(err instanceof Error);
         assert.match((err as Error).message, /timed out|socket hang up/i,
@@ -1727,7 +1454,7 @@ test("postToSlackOnce: timeout fires on a server that never responds", async () 
       },
     );
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await closeWebhook(server);
   }
 });
 
@@ -1739,23 +1466,10 @@ test("postToSlack exhausts retries on persistent socket hang up", async () => {
   const server = http.createServer((req) => {
     req.socket.destroy(); // Always hang up
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
-  const webhookUrl = `http://127.0.0.1:${port}/hook`;
-  try {
-    const ext = await harness();
-    const result = await ext.runCommand({
-      command: "slack notify",
-      options: { text: "Will fail", webhook: webhookUrl },
-      global: { json: true } as never,
-    });
-    assert.equal(result.handled, true);
-    assert.equal((result.result as { posted: boolean }).posted, false);
+  await notifyThrough(server, "Will fail", (result) => {
+    assertPosted(result, false);
     assert.ok((result.result as { error: string }).error);
-    await ext.deactivate();
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()));
-  }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1764,13 +1478,8 @@ test("postToSlack exhausts retries on persistent socket hang up", async () => {
 
 test("slack notify: --status and --assignee populate the synthetic item", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: { title: "With details", type: "Feature", status: "open", assignee: "bob", "dry-run": true },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  const payload = (result.result as { payload: { blocks: unknown[] } }).payload;
+  const result = await runJson(ext, "slack notify", { title: "With details", type: "Feature", status: "open", assignee: "bob", "dry-run": true });
+  const payload = resultPayload(result);
   const json = JSON.stringify(payload.blocks);
   assert.ok(json.includes("open"), "status appears in block kit fields");
   assert.ok(json.includes("bob"), "assignee appears in block kit fields");
@@ -1783,14 +1492,8 @@ test("slack notify: --status and --assignee populate the synthetic item", async 
 
 test("slack notify: --on close,create → close event wins (first in ALL_EVENTS order)", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: { title: "Multi", on: "close,create", "dry-run": true },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  // ALL_EVENTS = [create, close, block, ...] → create is first
-  assert.equal((result.result as { event: string }).event, "create");
+  const result = await runJson(ext, "slack notify", { title: "Multi", on: "close,create", "dry-run": true });
+  assertCreateSelected(result);
   await ext.deactivate();
 });
 
@@ -1800,13 +1503,8 @@ test("slack notify: --on close,create → close event wins (first in ALL_EVENTS 
 
 test("slack notify: --text different from --title adds note", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: { title: "Title", text: "Title\nExtra body text", format: "text", "dry-run": true },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  const payload = (result.result as { payload: { text: string; blocks: unknown[] } }).payload;
+  const result = await runJson(ext, "slack notify", { title: "Title", text: "Title\nExtra body text", format: "text", "dry-run": true });
+  const payload = resultPayload(result);
   assert.ok(payload.text.includes("Extra body text"), "note body appended");
   await ext.deactivate();
 });
@@ -1817,11 +1515,7 @@ test("slack notify: --text different from --title adds note", async () => {
 
 test("slack test: --format text produces text-only payload", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { format: "text", on: "create" },
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack test", { format: "text", on: "create" });
   assert.equal(result.handled, true);
   const payload = (result.result as { payload: { blocks: unknown; text: string } }).payload;
   assert.equal(payload.blocks, undefined, "text format has no blocks");
@@ -1835,11 +1529,7 @@ test("slack test: --format text produces text-only payload", async () => {
 
 test("slack test: --filter that does not match → filtered=true", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { on: "create", filter: "type:Bug" },
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack test", { on: "create", filter: "type:Bug" });
   assert.equal(result.handled, true);
   // create sample is type Feature, filter type:Bug does not match
   assert.equal((result.result as { filtered: boolean }).filtered, true);
@@ -1853,12 +1543,7 @@ test("slack test: --filter that does not match → filtered=true", async () => {
 test("slack digest: --format text dry-run", async (t) => {
   const pmRoot = await makeTempPmRoot(t);
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack digest",
-    options: { "dry-run": true, days: "7", format: "text" },
-    pmRoot,
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack digest", { "dry-run": true, days: "7", format: "text" }, pmRoot);
   assert.equal(result.handled, true);
   const res = result.result as { dryRun: boolean; format: string; payload: { blocks: unknown } };
   assert.equal(res.format, "text");
@@ -1871,19 +1556,12 @@ test("slack digest: --format text dry-run", async (t) => {
 // ---------------------------------------------------------------------------
 
 test("afterCommand hook: mention resolved from PM_SLACK_ASSIGNEE_MAP", async () => {
-  let received = "";
-  const server = http.createServer((req, res) => {
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => { received += chunk; });
-    req.on("end", () => { res.writeHead(200); res.end("ok"); });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
+  const { server, port, body } = await capturingWebhook();
   try {
     const ext = await harness();
     await withEnvAsync(
       {
-        PM_SLACK_WEBHOOK: `http://127.0.0.1:${port}/hook`,
+        PM_SLACK_WEBHOOK: localWebhook(port),
         PM_SLACK_ASSIGNEE_MAP: "alice=U123",
         PM_SLACK_ROUTES: undefined,
       },
@@ -1896,13 +1574,13 @@ test("afterCommand hook: mention resolved from PM_SLACK_ASSIGNEE_MAP", async () 
             result: { item: { id: "pm-1", title: "Mention me", type: "Feature", priority: 1, status: "open", author: "alice", assignee: "alice" } },
           }),
         });
-        const payload = JSON.parse(received);
+        const payload = JSON.parse(body());
         assert.ok(payload.text.includes("<@U123>"), "mention resolved from env assignee map");
       },
     );
     await ext.deactivate();
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await closeWebhook(server);
   }
 });
 
@@ -1911,18 +1589,11 @@ test("afterCommand hook: mention resolved from PM_SLACK_ASSIGNEE_MAP", async () 
 // ---------------------------------------------------------------------------
 
 test("afterCommand hook: close event posts with item URL in payload", async () => {
-  let received = "";
-  const server = http.createServer((req, res) => {
-    req.setEncoding("utf8");
-    req.on("data", (chunk: string) => { received += chunk; });
-    req.on("end", () => { res.writeHead(200); res.end("ok"); });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as { port: number }).port;
+  const { server, port, body } = await capturingWebhook();
   try {
     const ext = await harness();
     await withEnvAsync(
-      { PM_SLACK_WEBHOOK: `http://127.0.0.1:${port}/hook`, PM_SLACK_ROUTES: undefined },
+      hookWebhook(port),
       async () => {
         __resetWarnState();
         await ext.runHook({
@@ -1932,13 +1603,13 @@ test("afterCommand hook: close event posts with item URL in payload", async () =
             result: { item: { id: "pm-9", title: "Fix bug", type: "Issue", priority: 1, status: "closed", close_reason: "fixed", github_url: "https://github.com/unbraind/pm-slack/issues/2" } },
           }),
         });
-        const payload = JSON.parse(received);
+        const payload = JSON.parse(body());
         assert.ok(JSON.stringify(payload.blocks).includes("View on GitHub"), "github URL in block kit");
       },
     );
     await ext.deactivate();
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await closeWebhook(server);
   }
 });
 // ---------------------------------------------------------------------------
@@ -2003,11 +1674,7 @@ test("slack digest handler: ctx.options undefined falls back to empty object", a
 test("slack notify: PM_SLACK_CHANNEL env var provides channel", async () => {
   const ext = await harness();
   await withEnvAsync({ PM_SLACK_CHANNEL: "#env-team" }, async () => {
-    const result = await ext.runCommand({
-      command: "slack notify",
-      options: { text: "Env chan", "dry-run": true },
-      global: { json: true } as never,
-    });
+    const result = await runJson(ext, "slack notify", { text: "Env chan", "dry-run": true });
     assert.equal(result.handled, true);
     assert.equal((result.result as { channel: string }).channel, "#env-team");
   });
@@ -2017,11 +1684,7 @@ test("slack notify: PM_SLACK_CHANNEL env var provides channel", async () => {
 test("slack test: PM_SLACK_CHANNEL env var provides channel", async () => {
   const ext = await harness();
   await withEnvAsync({ PM_SLACK_CHANNEL: "#preview" }, async () => {
-    const result = await ext.runCommand({
-      command: "slack test",
-      options: {},
-      global: { json: true } as never,
-    });
+    const result = await runJson(ext, "slack test", {});
     assert.equal(result.handled, true);
     assert.equal((result.result as { channel: string }).channel, "#preview");
   });
@@ -2032,12 +1695,7 @@ test("slack digest: PM_SLACK_CHANNEL env var provides channel", async (t) => {
   const pmRoot = await makeTempPmRoot(t);
   const ext = await harness();
   await withEnvAsync({ PM_SLACK_CHANNEL: "#digest-env" }, async () => {
-    const result = await ext.runCommand({
-      command: "slack digest",
-      options: { "dry-run": true, days: "7" },
-      pmRoot,
-      global: { json: true } as never,
-    });
+    const result = await runJson(ext, "slack digest", { "dry-run": true, days: "7" }, pmRoot);
     assert.equal(result.handled, true);
     assert.equal((result.result as { channel: string }).channel, "#digest-env");
   });
@@ -2053,12 +1711,7 @@ test("slack digest: ctx.pm_root undefined falls back to cwd default", async () =
   // When pm_root is not provided in the context, the handler defaults to
   // path.join(process.cwd(), ".agents", "pm"). We test this by ensuring the
   // handler doesn't crash (it will read whatever is at that path, likely empty).
-  const result = await ext.runCommand({
-    command: "slack digest",
-    options: { "dry-run": true, days: "7" },
-    // pmRoot intentionally omitted to trigger the ?? fallback
-    global: { json: true } as never,
-  });
+  const result = await runJson(ext, "slack digest", { "dry-run": true, days: "7" });
   assert.equal(result.handled, true);
   await ext.deactivate();
 });
@@ -2069,27 +1722,15 @@ test("slack digest: ctx.pm_root undefined falls back to cwd default", async () =
 
 test("slack notify: --on with only invalid events falls back to create", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack notify",
-    options: { title: "Fallback", on: "nonsense,garbage", "dry-run": true },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  // parseEvents returns all events for all-invalid spec, so the first event
-  // in ALL_EVENTS (create) is used
-  assert.equal((result.result as { event: string }).event, "create");
+  const result = await runJson(ext, "slack notify", { title: "Fallback", on: "nonsense,garbage", "dry-run": true });
+  assertCreateSelected(result);
   await ext.deactivate();
 });
 
 test("slack test: --on with only invalid events falls back to create", async () => {
   const ext = await harness();
-  const result = await ext.runCommand({
-    command: "slack test",
-    options: { on: "nonsense,garbage" },
-    global: { json: true } as never,
-  });
-  assert.equal(result.handled, true);
-  assert.equal((result.result as { event: string }).event, "create");
+  const result = await runJson(ext, "slack test", { on: "nonsense,garbage" });
+  assertCreateSelected(result);
   await ext.deactivate();
 });
 
@@ -2099,18 +1740,7 @@ test("slack test: --on with only invalid events falls back to create", async () 
 
 test("slack test: human mode without filter shows no filter note", async () => {
   const ext = await harness();
-  const lines: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
-  try {
-    await ext.runCommand({
-      command: "slack test",
-      options: { on: "create" },
-      global: { json: false } as never,
-    });
-  } finally {
-    console.error = orig;
-  }
+  const lines = await previewDiagnostics(ext, { on: "create" });
   // No filter note because filters.length === 0
   assert.ok(!lines.some((l) => l.includes("FILTERED")), "no filter note without --filter");
   await ext.deactivate();
@@ -2266,19 +1896,7 @@ test("preflight override: undefined command and options trigger defensive fallba
   // normalization) to exercise the ?? defensive fallbacks in the preflight.
   const override = ext.activation.preflight.overrides[0];
   assert.ok(override, "preflight override must be registered");
-  const result = await override.run({
-    command: undefined as unknown as string,
-    args: [],
-    options: undefined as unknown as Record<string, unknown>,
-    global: {} as never,
-    pm_root: "",
-    decision: {
-      enforce_item_format_gate: false,
-      run_preflight_item_format_sync: false,
-      run_extension_migrations: false,
-      enforce_mandatory_migration_gate: false,
-    },
-  } as never);
+  const result = await override.run({ ...preflightCtx("", {}), command: undefined as unknown as string, options: undefined as unknown as Record<string, unknown>, global: {} as never });
   // With undefined command → "" → not a posting command → returns empty delta
   assert.ok(result, "preflight returns a delta for undefined command");
   await ext.deactivate();
@@ -2315,19 +1933,7 @@ test("preflight override: posting command with undefined options triggers ?? {} 
   await withEnvAsync({ PM_SLACK_WEBHOOK: "http://127.0.0.1:1/hook", PM_SLACK_ROUTES: undefined }, async () => {
     // command is a posting command so the early return is NOT taken,
     // and options is undefined so the ?? {} defensive guard fires.
-    const result = await override.run({
-      command: "slack notify",
-      args: [],
-      options: undefined as unknown as Record<string, unknown>,
-      global: {} as never,
-      pm_root: "",
-      decision: {
-        enforce_item_format_gate: false,
-        run_preflight_item_format_sync: false,
-        run_extension_migrations: false,
-        enforce_mandatory_migration_gate: false,
-      },
-    } as never);
+    const result = await override.run({ ...preflightCtx("", {}), command: "slack notify", options: undefined as unknown as Record<string, unknown>, global: {} as never });
     assert.ok(result, "preflight returns a delta");
   });
   await ext.deactivate();
@@ -2339,18 +1945,7 @@ test("preflight override: posting command with undefined options triggers ?? {} 
 
 test("slack test: human mode with matching filter shows [filter matched]", async () => {
   const ext = await harness();
-  const lines: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
-  try {
-    await ext.runCommand({
-      command: "slack test",
-      options: { on: "close", filter: "type:Issue" },
-      global: { json: false } as never,
-    });
-  } finally {
-    console.error = orig;
-  }
+  const lines = await previewDiagnostics(ext, { on: "close", filter: "type:Issue" });
   assert.ok(lines.some((l) => l.includes("[filter matched]")), "matching filter shows [filter matched]");
   await ext.deactivate();
 });
@@ -2361,18 +1956,7 @@ test("slack test: human mode with matching filter shows [filter matched]", async
 
 test("slack test: human mode with non-matching filter shows [FILTERED OUT]", async () => {
   const ext = await harness();
-  const lines: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { lines.push(args.join(" ")); };
-  try {
-    await ext.runCommand({
-      command: "slack test",
-      options: { on: "create", filter: "type:Bug" },
-      global: { json: false } as never,
-    });
-  } finally {
-    console.error = orig;
-  }
+  const lines = await previewDiagnostics(ext, { on: "create", filter: "type:Bug" });
   assert.ok(lines.some((l) => l.includes("[FILTERED OUT]")), "non-matching filter shows [FILTERED OUT]");
   await ext.deactivate();
 });
@@ -2388,11 +1972,7 @@ test("postToSlackOnce: https protocol uses https.request and port 443 default", 
   // resolution whatever is (or is not) listening on this machine's port 443.
   await assert.rejects(
     postToSlackOnce("https://pm-slack-test.invalid/hook", { text: "hi" }),
-    (err: unknown) => {
-      assert.ok(err instanceof Error);
-      assert.match((err as Error).message, /Slack webhook request failed/);
-      return true;
-    },
+    requestFailed,
   );
 });
 

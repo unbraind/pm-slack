@@ -36,4 +36,13 @@ export function slackRoutingToon(report) {
         `path[${report.path.length}]{stage,policy,decision,source,rule}:`, ...report.path.map((step) => `  ${[step.stage, step.policy, step.decision, step.source, step.rule ?? null].map((value) => JSON.stringify(value)).join(",")}`),
         `uncertainty[${report.uncertainty.length}]: ${report.uncertainty.map((value) => JSON.stringify(value)).join(",")}`].join("\n");
 }
+/** Read the first status update from either supported history patch format. */
+export function historyPatchStatus(entry) {
+    const update = entry.patch.find((patch) => patch.path === "/metadata/status" || patch.path === "/front_matter/status");
+    return update && "value" in update ? String(update.value) : undefined;
+}
+/** A creation is always a candidate; other entries need a changed status. */
+export function historyStatusChanged(entry, status, previous) {
+    return entry.op === "create" || Boolean(status && status !== previous);
+}
 //# sourceMappingURL=routing-explanation.js.map

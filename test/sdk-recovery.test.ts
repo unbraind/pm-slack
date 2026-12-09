@@ -1,4 +1,6 @@
 /** Canonical mutation-feed recovery on real trackers, with no git executable. */
+import { assertDrainRefusal, drainCommand } from "./support/extension.ts";
+import { isolateSlackEnvironment } from "./support/environment.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,20 +29,9 @@ function assertRecoveryTotals(actual: OutboxRecoveryReport, expected: { inspecte
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "slack-sdk-feed-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const keys = Object.keys(process.env).filter((key) => key.startsWith("PM_SLACK_"));
-  keys.push("PATH", "GIT_CEILING_DIRECTORIES");
-  const saved = { ...process.env };
-  for (const key of keys) delete process.env[key];
-  process.env.PATH = directory;
-  process.env.GIT_CEILING_DIRECTORIES = tmpdir();
+  t.after(isolateSlackEnvironment(directory, tmpdir()));
   process.env.PM_SLACK_WEBHOOK = "http://127.0.0.1:1/webhook";
   process.env.PM_SLACK_MIN_PRIORITY = "4";
-  t.after(() => {
-    for (const key of Object.keys(process.env).filter((key) => key.startsWith("PM_SLACK_"))) delete process.env[key];
-    for (const key of keys) {
-      if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
-    }
-  });
   const pmRoot = join(directory, ".agents", "pm");
   const client = { pmRoot, cwd: directory, noExtensions: true };
   await init("feed", { defaults: true, agentGuidance: "skip" }, client);
@@ -50,12 +41,27 @@ async function fixture(t: TestContext) {
   return { directory, pmRoot, client, box };
 }
 
-test("recovery builds the canonical feed projection and catches up beyond 1,000 events without git", async (t) => {
-  const { pmRoot, client, box } = await fixture(t);
-  const created = await create({ title: "Before the cursor boundary", priority: 1 }, client);
-  const historyPath = join(pmRoot, "history", `${created.item.id}.jsonl`);
+/** Capture the original history bytes and snapshot for a single synthetic item. */
+async function createHistoryFixture(client: { pmRoot: string; cwd: string; noExtensions: boolean }, title: string) {
+  const created = await create({ title, priority: 1 }, client);
+  const historyPath = join(client.pmRoot, "history", `${created.item.id}.jsonl`);
   const original = readFileSync(historyPath, "utf8");
   const before = { metadata: created.item, body: "" };
+  return { created, historyPath, original, before };
+}
+
+/** Append a round trip, preserving the original state but testing intermediate history. */
+async function insertHistoryRoundTrip(pmRoot: string, id: string, timestamp: string, before: ItemDocument, historical: ItemDocument) {
+  const forward = createHistoryEntry({ nowIso: timestamp, author: "fixture-agent", op: "update", before, after: historical });
+  const reverse = createHistoryEntry({ nowIso: timestamp, author: "fixture-agent", op: "update", before: historical, after: before });
+  const file = join(pmRoot, "history", `${id}.jsonl`);
+  writeFileSync(file, readFileSync(file, "utf8") + [forward, reverse].map((entry) => JSON.stringify(entry) + "\n").join(""));
+  assert.equal(verifyHistoryEntries(await readHistoryEntries(file, id), before).ok, true);
+}
+
+test("recovery builds the canonical feed projection and catches up beyond 1,000 events without git", async (t) => {
+  const { pmRoot, client, box } = await fixture(t);
+  const { created, historyPath, original, before } = await createHistoryFixture(client, "Before the cursor boundary");
   const timestamp = new Date(Date.now() + 1000).toISOString();
   const annotations = Array.from({ length: 1000 }, () => createHistoryEntry({
     nowIso: timestamp, author: "fixture-agent", op: "notes", before, after: before,
@@ -96,10 +102,7 @@ test("legacy timestamps outside the strict feed contract retain verified history
 
 test("canonical timestamp normalization preserves sealed retained records through history fallback", async (t) => {
   const { pmRoot, client, box } = await fixture(t);
-  const created = await create({ title: "Sealed timestamp offset", priority: 1 }, client);
-  const historyPath = join(pmRoot, "history", `${created.item.id}.jsonl`);
-  const original = readFileSync(historyPath, "utf8");
-  const before = { metadata: created.item, body: "" };
+  const { created, historyPath, original, before } = await createHistoryFixture(client, "Sealed timestamp offset");
   const after = { ...before, metadata: { ...created.item, status: "blocked" as const } };
   const blocked = createHistoryEntry({
     nowIso: new Date(Date.now() + 1000).toISOString().replace("Z", "+00:00"),
@@ -200,9 +203,8 @@ test("authoritative item mismatch refuses cached history with a typed CLI failur
   writeFileSync(itemPath, readFileSync(itemPath, "utf8").replace("Authoritative alpha", "Authoritative omega"));
   const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
   t.after(() => ext.deactivate());
-  const response = await ext.runCommand({ command: "slack outbox", pmRoot, options: { action: "drain" }, global: { json: true } });
-  assert.equal(response.exitCode, 2);
-  assert.equal(response.errorCode, "history_unavailable");
+  const response = await drainCommand(ext, pmRoot);
+  assertDrainRefusal(response, "history_unavailable");
   assertRecoveryTotals((response.result as { recovered: OutboxRecoveryReport }).recovered, { inspected: 0, queued: 0, failed: 1 });
   assert.equal(box.status().rows.length, 0);
 });
@@ -218,13 +220,7 @@ test("verified historical snapshots enforce identity and title while retaining t
     // guarantees. Restore the current valid snapshot to test that boundary.
     const historical = { metadata, body: "" } as unknown as ItemDocument;
     const timestamp = new Date(Date.now() + 1000).toISOString();
-    const transitions = [
-      createHistoryEntry({ nowIso: timestamp, author: "fixture-agent", op: "update", before, after: historical }),
-      createHistoryEntry({ nowIso: timestamp, author: "fixture-agent", op: "update", before: historical, after: before }),
-    ];
-    const file = join(pmRoot, "history", `${created.item.id}.jsonl`);
-    writeFileSync(file, readFileSync(file, "utf8") + transitions.map((entry) => JSON.stringify(entry) + "\n").join(""));
-    assert.equal(verifyHistoryEntries(await readHistoryEntries(file, created.item.id), before).ok, true);
+    await insertHistoryRoundTrip(pmRoot, created.item.id, timestamp, before, historical);
     const recovered = await captureSlackOutbox(pmRoot, box);
     if (field !== "priority") {
       assertRecoveryTotals(recovered, { inspected: 2, queued: 0, failed: 1 });
@@ -358,13 +354,7 @@ test("invalid historical values cannot partially publish an item or stop its hea
     if (field !== "timestamp") metadata[field] = {};
     const historical = { metadata, body: "" } as unknown as ItemDocument;
     const timestamp = field === "timestamp" ? "64" : new Date(Date.now() + 1000).toISOString();
-    const transitions = [
-      createHistoryEntry({ nowIso: timestamp, author: "fixture-agent", op: "update", before, after: historical }),
-      createHistoryEntry({ nowIso: timestamp, author: "fixture-agent", op: "update", before: historical, after: before }),
-    ];
-    const file = join(pmRoot, "history", `${bad.item.id}.jsonl`);
-    writeFileSync(file, readFileSync(file, "utf8") + transitions.map((entry) => JSON.stringify(entry) + "\n").join(""));
-    assert.equal(verifyHistoryEntries(await readHistoryEntries(file, bad.item.id), before).ok, true);
+    await insertHistoryRoundTrip(pmRoot, bad.item.id, timestamp, before, historical);
     if (field === "type") process.env.PM_SLACK_ROUTES = JSON.stringify([{ match: "type:Task", webhook: process.env.PM_SLACK_WEBHOOK }]);
     const recovered = await captureSlackOutbox(pmRoot, box);
     assert.equal(recovered.queued, 1);

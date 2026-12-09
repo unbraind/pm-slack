@@ -485,15 +485,19 @@ export class SlackOutbox {
             state = confirmed ? "acknowledged" : dispatched ? "ambiguous" : refusal ? refusal.code === "destination_changed" ? "refused" : "pending" : "ambiguous";
         }
         finally {
-            try {
-                this.finish(token, state);
-            }
-            catch (error) {
-                this.recordTerminal(token, state);
-                throw error;
-            }
+            this.finishAttempt(token, state);
         }
         return { state, ...(refusal ? { refusal } : {}) };
+    }
+    /** Preserve terminal evidence on finalization failure and propagate that failure to the drain. */
+    finishAttempt(token, state) {
+        try {
+            this.finish(token, state);
+        }
+        catch (error) {
+            this.recordTerminal(token, state);
+            throw error;
+        }
     }
     /** Recover only dead owners; a live retired sender retains the right to record its actual result. */
     recoverAttempts() {

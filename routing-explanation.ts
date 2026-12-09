@@ -1,4 +1,5 @@
 /** Public contracts and the single strict request boundary for offline routing diagnosis. */
+import type { HistoryEntry } from "@unbrained/pm-cli/sdk";
 import type { SlackDeliveryEvidence, SlackDeliveryOutcome } from "./delivery-evidence.ts";
 import type { OutboxEvent, OutboxState } from "./outbox.ts";
 
@@ -97,4 +98,17 @@ export function slackRoutingToon(report: SlackRoutingExplanation): string {
     ...(report.attempt_evidence === undefined ? [] : ["attempt_evidence:", ...Object.entries(report.attempt_evidence).map(([key, value]) => `  ${key}: ${JSON.stringify(value)}`)]),
     `path[${report.path.length}]{stage,policy,decision,source,rule}:`, ...report.path.map((step) => `  ${[step.stage, step.policy, step.decision, step.source, step.rule ?? null].map((value) => JSON.stringify(value)).join(",")}`),
     `uncertainty[${report.uncertainty.length}]: ${report.uncertainty.map((value) => JSON.stringify(value)).join(",")}`].join("\n");
+}
+
+
+/** Read the first status update from either supported history patch format. */
+export function historyPatchStatus(entry: HistoryEntry): string | undefined {
+  const update = entry.patch.find((patch) => patch.path === "/metadata/status" || patch.path === "/front_matter/status");
+  return update && "value" in update ? String(update.value) : undefined;
+}
+
+
+/** A creation is always a candidate; other entries need a changed status. */
+export function historyStatusChanged(entry: HistoryEntry, status: string | undefined, previous: string | undefined): boolean {
+  return entry.op === "create" || Boolean(status && status !== previous);
 }

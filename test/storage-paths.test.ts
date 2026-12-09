@@ -1,13 +1,12 @@
-import { testTime } from './support/depth.ts';
 /** No-follow, inode-bound permissions protect every archive and SQLite path in real non-git fixtures. */
+import { testTime } from './support/depth.ts';
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { tokenize } from "pm-ops/docstrings";
-import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { chmodOwnedEntry, ownedEntry, ownedOutboxFile } from "../storage-paths.ts";
 import { makeSnapshotReadOnly, removeScratchTree } from "../scripts/snapshot-filesystem.ts";

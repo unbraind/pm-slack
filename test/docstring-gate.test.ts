@@ -21,6 +21,34 @@ import { isMainInvocation, main, runGate } from "../scripts/docstring-gate.ts";
 /** This package's own root, the default the CLI entry point scans. */
 const packageRoot = resolve(import.meta.dirname, "..");
 
+/** Run the CLI entrypoint and restore its process streams and exit code. */
+function captureMain(root: string) {
+  const originalExitCode = process.exitCode;
+  const originalStdoutWrite = process.stdout.write.bind(process.stdout);
+  const originalStderrWrite = process.stderr.write.bind(process.stderr);
+  let stdout = "";
+  let stderr = "";
+  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+    stdout += chunk.toString();
+    return true;
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    stderr += chunk.toString();
+    return true;
+  }) as typeof process.stderr.write;
+  process.exitCode = undefined;
+  let observedExitCode: number | string | undefined;
+  try {
+    main(root);
+  } finally {
+    observedExitCode = process.exitCode;
+    process.stdout.write = originalStdoutWrite;
+    process.stderr.write = originalStderrWrite;
+    process.exitCode = originalExitCode;
+  }
+  return { stdout, stderr, observedExitCode };
+}
+
 test("docstring gate runGate returns success for the real repository root", () => {
   const root = resolve(import.meta.dirname, "..");
   const result = runGate(root);
@@ -51,29 +79,7 @@ test("docstring gate main writes violations to stderr and sets the exit code", (
   try {
     mkdirSync(join(root, "src"), { recursive: true });
     writeFileSync(join(root, "src", "a.ts"), "export function undocumented(): void {}\n");
-    const originalExitCode = process.exitCode;
-    const originalStdoutWrite = process.stdout.write.bind(process.stdout);
-    const originalStderrWrite = process.stderr.write.bind(process.stderr);
-    let stdout = "";
-    let stderr = "";
-    process.stdout.write = ((chunk: string | Uint8Array): boolean => {
-      stdout += chunk.toString();
-      return true;
-    }) as typeof process.stdout.write;
-    process.stderr.write = ((chunk: string | Uint8Array): boolean => {
-      stderr += chunk.toString();
-      return true;
-    }) as typeof process.stderr.write;
-    process.exitCode = undefined;
-    let observedExitCode: number | string | undefined;
-    try {
-      main(root);
-    } finally {
-      observedExitCode = process.exitCode;
-      process.stdout.write = originalStdoutWrite;
-      process.stderr.write = originalStderrWrite;
-      process.exitCode = originalExitCode;
-    }
+    const { stdout, stderr, observedExitCode } = captureMain(root);
     assert.equal(observedExitCode, 1);
     assert.equal(stdout, "");
     assert.match(stderr, /undocumented: no docstring/);
@@ -165,29 +171,7 @@ test("docstring gate main writes a success line to stdout and exits 0", () => {
   // non-empty stdout is terminated with a newline and exitCode stays 0. This
   // covers the stdout-newline branch the violation-only main test cannot.
   const root = resolve(import.meta.dirname, "..");
-  const originalExitCode = process.exitCode;
-  const originalStdoutWrite = process.stdout.write.bind(process.stdout);
-  const originalStderrWrite = process.stderr.write.bind(process.stderr);
-  let stdout = "";
-  let stderr = "";
-  process.stdout.write = ((chunk: string | Uint8Array): boolean => {
-    stdout += chunk.toString();
-    return true;
-  }) as typeof process.stdout.write;
-  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
-    stderr += chunk.toString();
-    return true;
-  }) as typeof process.stderr.write;
-  process.exitCode = undefined;
-  let observedExitCode: number | string | undefined;
-  try {
-    main(root);
-  } finally {
-    observedExitCode = process.exitCode;
-    process.stdout.write = originalStdoutWrite;
-    process.stderr.write = originalStderrWrite;
-    process.exitCode = originalExitCode;
-  }
+  const { stdout, stderr, observedExitCode } = captureMain(root);
   assert.equal(observedExitCode, 0);
   assert.match(stdout, /docstring-gate:.*documented\.\n$/);
   // The success path must leave stderr untouched: a release:check that prints

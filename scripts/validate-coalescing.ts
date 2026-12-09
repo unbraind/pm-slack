@@ -1,27 +1,15 @@
 /** Read-only public-tracker measurement. Pass an exported tracker root outside git. */
+import { historyPatchStatus, historyStatusChanged } from "../routing-explanation.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { listAllComplete, readHistoryEntries, verifyHistoryEntries, replayHistoryToTarget, readSettings, resolveRuntimeStatusRegistry } from "@unbrained/pm-cli/sdk";
+import { readHistoryEntries, verifyHistoryEntries, replayHistoryToTarget } from "@unbrained/pm-cli/sdk";
 import { planSlackCoalescing, classifySlackTransition } from "../index.ts";
 import type { CoalescingEvent } from "../index.ts";
 
-/** Hash all exported tracker bytes to prove the validation is observational. */
-function fingerprint(root: string): string {
-  const hash = createHash("sha256");
-  for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    hash.update(entry.name);
-    hash.update(entry.isDirectory() ? fingerprint(join(root, entry.name)) : readFileSync(join(root, entry.name)));
-  }
-  return hash.digest("hex");
-}
+import { fingerprint, readValidationCorpus } from "./validation-corpus.ts";
 
-const pmRoot = process.argv[2];
-assert.ok(pmRoot, "Pass an exported public tracker root.");
-const before = fingerprint(pmRoot);
-const statusRegistry = resolveRuntimeStatusRegistry((await readSettings(pmRoot)).schema);
-const corpus = await listAllComplete({}, { pmRoot, cwd: pmRoot, noExtensions: true });
+const { pmRoot, before, statusRegistry, corpus } = await readValidationCorpus(process.argv[2]);
 const events: CoalescingEvent[] = [];
 let entries = 0;
 let streams = 0;
@@ -32,11 +20,10 @@ for (const item of corpus.items) {
   let previous: string | undefined;
   for (const [index, entry] of history.entries()) {
     entries += 1;
-    const patch = entry.patch.find((change) => change.path === "/metadata/status" || change.path === "/front_matter/status");
-    const status = patch && "value" in patch ? String(patch.value) : undefined;
+    const status = historyPatchStatus(entry);
     const prior = previous;
     if (status) previous = status;
-    if ((!status && entry.op !== "create") || (entry.op !== "create" && status === prior)) continue;
+    if (!historyStatusChanged(entry, status, prior)) continue;
     const event = classifySlackTransition({ command: entry.op === "create" ? "create" : "update", status, previousStatus: prior }, statusRegistry);
     if (!event) continue;
     const { metadata } = replayHistoryToTarget(history, index);

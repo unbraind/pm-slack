@@ -1,22 +1,13 @@
 /** Measure real public SDK history on a read-only non-git export; only a separate scratch outbox is writable. */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { init, listAllComplete, readHistorySnapshot, readSettings, replayHistoryToTarget, resolveRuntimeStatusRegistry, verifyHistoryEntries } from "@unbrained/pm-cli/sdk";
 import { SlackOutbox, migrateSlackDestinations, slackDestination, classifySlackTransition } from "../index.ts";
 import type { OutboxIntent } from "../index.ts";
 
-/** Fingerprint the entire explicitly exported tracker, including relationships and history. */
-function fingerprint(root: string): string {
-  const hash = createHash("sha256");
-  for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    hash.update(entry.name);
-    hash.update(entry.isDirectory() ? fingerprint(join(root, entry.name)) : readFileSync(join(root, entry.name)));
-  }
-  return hash.digest("hex");
-}
+import { fingerprint } from "./validation-corpus.ts";
 
 const source = process.argv[2];
 assert.ok(source, "Supply a read-only exported public tracker root outside git.");
