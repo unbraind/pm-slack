@@ -2,11 +2,13 @@ id: pm-slack-bswi
 title: Adopt the canonical fleet ESLint and duplication gates
 description: ""
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-slack#243"
 created_at: "2026-12-09T03:29:55.598Z"
-updated_at: "2026-12-09T03:51:47.748Z"
+updated_at: "2026-12-10T15:23:42.869Z"
+closed_at: "2026-12-09T04:24:18Z"
+completed_at: "2026-12-09T04:24:18Z"
 author: codex-sol
 comments[5]{created_at,author,text}:
   "2026-12-09T03:30:19.141Z",codex-sol,"Wire both gates before build in release:check. All existing CI release-gate callers inherit them. The pinned pm-ops exports both launchers, so it stays pinned. Measure and remove current findings without changing runtime contracts."
@@ -72,6 +74,14 @@ tests[6]:
       source_ref: quality/lint-duplication-gates-243
 docs[1]{path,scope}:
   CHANGELOG.md,project
+github_close_reason: "Closed on GitHub as completed on 2026-12-09T04:24:18Z; closing PR https://github.com/unbraind/pm-slack/pull/244 (\"Adopt canonical ESLint and duplication gates for pm-slack\")"
+github_closed_at: "2026-12-09T04:24:18Z"
+github_created_at: "2026-12-09T03:26:39Z"
+github_link_only: false
 github_number: 243
+github_release: v2026.12.09
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-09T04:24:18Z"
 github_url: "https://github.com/unbraind/pm-slack/issues/243"
 body: ""
