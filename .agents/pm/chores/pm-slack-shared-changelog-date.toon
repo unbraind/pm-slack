@@ -6,9 +6,9 @@ status: open
 priority: 2
 tags[1]: "gh:unbraind/pm-ops#415"
 created_at: "2026-12-10T11:43:03.895Z"
-updated_at: "2026-12-10T11:59:49.191Z"
+updated_at: "2026-12-10T12:27:36.788Z"
 author: codex-agent
-comments[7]{created_at,author,text}:
+comments[10]{created_at,author,text}:
   "2026-12-10T11:43:11.437Z",codex-agent,Follow the merged pm-context pilot. Keep the existing launcher entry point and derive regression hooks from this package's scripts.
   "2026-12-10T11:43:39.306Z",codex-agent,"Revert proof: restoring only the vendored verifier from origin/main made the pinned-hook test exit 1. The rewritten hooks (changelog, changelog:full, changelog:check, release:notes) were refused without --date-from-version. Restoring the shared launcher accepts the pinned day."
   "2026-12-10T11:44:32.992Z",codex-agent,The npm lockfile changes only pm-ops entries. Copied only the matching Bun-generated pm-ops pin and package entry into bun.lock. Existing Bun lock drift for unrelated pins is tracked separately in pm-slack-bun-lock-drift.
@@ -16,6 +16,9 @@ comments[7]{created_at,author,text}:
   "2026-12-10T11:57:12.470Z",codex-agent,Follow-up review found that a wrapper-recognition regression could omit both current wrapper hooks while the two direct hooks still pass. Keep manifest-derived selection and add a separate assertion for the wrapper hooks.
   "2026-12-10T11:58:14.141Z",codex-agent,"Follow-up proof: removing only recognition of the local generator wrapper makes the pinned test fail because changelog:full is missing. Restoring wrapper recognition exercises all four hooks. The old vendored verifier still refuses all four when the new fixture is otherwise unchanged."
   "2026-12-10T11:59:42.973Z",codex-agent,"Follow-up gates passed: release changelog date verifier, linked launcher tests 3/3, typecheck, lint, and test typecheck. The presence assertions require all four current hooks without replacing manifest-driven discovery."
+  "2026-12-10T12:27:00.140Z",codex-agent,"Follow-up: reusable Daily Release pins its configured hooks before invoking release:check. Keep manifest-derived discovery for both date policies and retain the original date on hooks release preparation already pinned."
+  "2026-12-10T12:27:02.523Z",codex-agent,"Revert proof: restoring only the old date-from-version selector makes the new prepared-manifest row exit 1. The release-prepared hooks vanish from the fixture, while restoring support for the pinned policy keeps their original date and passes both states."
+  "2026-12-10T12:27:33.737Z",codex-agent,"Focused gates passed: 4/4 launcher tests, release changelog date verifier, typecheck, lint, and test typecheck. The real package manifest was not modified."
 files[5]{path,scope}:
   bun.lock,project
   package-lock.json,project
