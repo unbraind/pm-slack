@@ -46,6 +46,10 @@ test("the launcher accepts changelog hooks pinned by release preparation", async
       return [name, rewritten];
     }));
   assert.ok(Object.keys(pinned).length > 0, "at least one changelog hook must be rewritten");
+  // Require today's direct and wrapper hooks without excluding newly discovered ones.
+  for (const name of ["changelog", "changelog:full", "changelog:check", "release:notes"]) {
+    assert.ok(Object.hasOwn(pinned, name), name + " must be included among the derived hooks");
+  }
   writeFileSync(join(fixture, "package.json"), JSON.stringify({ version: "2026.1.2", scripts: pinned }, null, 2));
   symlinkSync(join(root, "node_modules"), join(fixture, "node_modules"), "junction");
 
