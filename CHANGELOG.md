@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Adopt the canonical fleet ESLint and duplication gates ([pm-slack-bswi](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-bswi.toon))
+
+### Other
+
+- Use pm-ops' shared changelog date verifier export ([pm-slack-shared-changelog-date](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-shared-changelog-date.toon))
+
 ## 2026.12.9 - 2026-12-09
 
 No changes.
