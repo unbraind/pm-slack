@@ -16,7 +16,7 @@ the weekly Monday 05:45 UTC scan remains and analysis has a 30-minute timeout.
 | Production dependency audit | — | yes | — | npm + Bun gates |
 | Package dry-run / public file list | — | yes | yes | npm + Bun gates |
 | Changelog consistency | — | yes | yes | npm + Bun gates |
-| Publish attestation and changelog-date verifiers | — | yes | — | npm + Bun gates |
+| Publish attestation and shared changelog-date verifier (`pm-ops/release-changelog-date`) | — | yes | — | npm + Bun gates |
 | Commit identities / added home paths | via tests | via tests | yes | npm + Bun gates |
 | Published outbox SDK documentation examples | via tests | via tests | yes | npm + Bun gates |
 | Bun graph install and bunx CLI smoke | — | yes | — | graph install |

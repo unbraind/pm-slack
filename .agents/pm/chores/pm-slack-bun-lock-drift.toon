@@ -1,0 +1,14 @@
+id: pm-slack-bun-lock-drift
+title: Reconcile the Bun lockfile with the existing manifest pins
+description: The baseline Bun lockfile has stale host and changelog pins and omits the canonical lint tool pins already present in package.json. Reconcile the Bun graph separately without changing the manifest's pins.
+type: Chore
+status: open
+priority: 2
+tags: []
+created_at: "2026-12-10T11:44:17.986Z"
+updated_at: "2026-12-10T11:44:22.812Z"
+author: codex-agent
+files[2]{path,scope}:
+  bun.lock,project
+  package.json,project
+body: ""
