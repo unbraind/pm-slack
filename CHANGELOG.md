@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2026.12.11 - 2026-12-11
 
 ### Dependencies
 
-- Bump the pm-toolchain group across 1 directory with 2 updates
+- Bump the pm-toolchain group across 1 directory with 2 updates ([#249](https://github.com/unbraind/pm-slack/pull/249))
 
 ## 2026.12.10 - 2026-12-10
 
