@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.12 - 2026-12-12
+
+### Closed
+
+- Closed: Daily gated issue sync is failing ([pm-slack-github-3269b11ea936-246](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-github-3269b11ea936-246.toon))
+
 ## 2026.12.11 - 2026-12-11
 
 ### Dependencies
