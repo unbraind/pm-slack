@@ -60,12 +60,12 @@
     "@unbrained/pm-cli": ">=2026.10.15"
   },
   "devDependencies": {
-    "@babel/eslint-parser": "8.1.5",
+    "@babel/eslint-parser": "8.1.7",
     "@babel/plugin-syntax-typescript": "8.1.5",
     "@toon-format/toon": "4.4.0",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@unbrained/pm-cli": "2026.12.11",
-    "eslint": "10.16.0",
+    "eslint": "10.17.0",
     "jscpd": "5.4.3",
     "pm-changelog": "2026.12.11",
     "pm-ops": "2026.12.11",
