@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Other
+
+- Restore pm-slack published release changelog sections ([pm-slack-63cb](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-63cb.toon))
+
 ## 2026.12.15 - 2026-12-15
 
 ### Dependencies
