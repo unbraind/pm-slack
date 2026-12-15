@@ -1,0 +1,24 @@
+id: pm-slack-63cb
+title: Restore pm-slack published release changelog sections
+description: Batch 3 of pm-changelog issue 525. Restore exact first-parent tag sections and preserve every published reference and every other release section.
+type: Chore
+status: open
+priority: 2
+tags[1]: "gh:unbraind/pm-changelog#525"
+created_at: "2026-12-15T14:21:38.016Z"
+updated_at: "2026-12-15T14:46:27.618Z"
+author: codex-agent
+comments[3]{created_at,author,text}:
+  "2026-12-15T14:21:42.960Z",codex-agent,Reproduced shifted headings by comparing current main against the first-parent releases. Each reviewed section already matches its tag below the heading. Use the original release tags with empty reviewed relocation maps and compare every published block and reference occurrence after regeneration.
+  "2026-12-15T14:46:22.727Z",codex-agent,"Revert proof: with the original changelog 1 tag tests failed and with only the changelog restored 1 passed. Removing only the map exceeded the Slack wrapper timeout. The same planner with identical arguments reported an out-of-date changelog and exited 1. Restoring the map passed the normal consumer check. Pinned PM linked test passed. npm and Bun previews and PM JSON and decoded TOON agree on 1 restorations with zero displacement. Raw tag and occurrence audit: v2026.11.24: original-tag unified diff 0 bytes; SHA-256 80d07e5cfb219dd2adbb85e27a26a7fb13a9ddb3ea43b1535badbc4aa3fd3e04; 0 section URL occurrences\n91 other published blocks byte-identical; 168 URL occurrences across 167 distinct URLs. Typecheck, builds, applicable lint and public identity/privacy passed. Targeted Node results: tests 49,pass 49,fail 0,skipped 0."
+  "2026-12-15T14:46:24.220Z",codex-agent,"Local release evidence is limited to the targeted gates. Exact CI runs for this branch are linked from the consumer pull request. CI workflow runs: https://github.com/unbraind/pm-slack/actions?query=branch%3Afix%2Fchangelog-relocations-525-1215"
+files[4]{path,scope}:
+  bun.lock,project
+  package-lock.json,project
+  package.json,project
+  test/project-published-restoration.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/project-published-restoration.test.ts,project,codex-agent,"2026-12-15T14:26:58.550Z",local_mutation,fix/changelog-relocations-525-1215
+docs[1]{path,scope}:
+  CHANGELOG.md,project
+body: ""
