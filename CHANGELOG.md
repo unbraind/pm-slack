@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 2026.12.16 - 2026-12-16
 
 ### Other
 
 - Restore pm-slack published release changelog sections ([pm-slack-63cb](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-63cb.toon))
+
+### Dependencies
+
+- Bump the pm-toolchain group with 2 updates ([#263](https://github.com/unbraind/pm-slack/pull/263))
 
 ## 2026.12.15 - 2026-12-15
 
