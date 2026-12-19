@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.19 - 2026-12-19
+
+### Dependencies
+
+- Bump @babel/eslint-parser ([#270](https://github.com/unbraind/pm-slack/pull/270))
+- Bump pm-ops ([#269](https://github.com/unbraind/pm-slack/pull/269))
+
 ## 2026.12.18 - 2026-12-18
 
 ### Dependencies
