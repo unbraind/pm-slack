@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.20 - 2026-12-20
+
+### Dependencies
+
+- Bump unbraind/pm-ops/.github/workflows/daily-release.yml ([#274](https://github.com/unbraind/pm-slack/pull/274))
+- Bump the codeql-action group with 2 updates ([#272](https://github.com/unbraind/pm-slack/pull/272))
+- Bump the pm-github-workflows group with 2 updates ([#273](https://github.com/unbraind/pm-slack/pull/273))
+
 ## 2026.12.19 - 2026-12-19
 
 ### Dependencies
