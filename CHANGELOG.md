@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Accept the pinned release day in the changelog script tests ([pm-slack-release-date-pin-test](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-release-date-pin-test.toon))
+
 ## 2026.12.22 - 2026-12-22
 
 ### Dependencies

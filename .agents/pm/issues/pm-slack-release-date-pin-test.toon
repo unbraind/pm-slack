@@ -1,0 +1,22 @@
+id: pm-slack-release-date-pin-test
+title: Accept the pinned release day in the changelog script tests
+description: "Daily Release pins the heading day in the changelog scripts when it differs from the version day, and commits that pin with the release. The contract test builds a fixture with its own release days from the live scripts, so a pinned day made its two outputs differ (GitHub issue 278). The next preparation restores --date-from-version."
+type: Issue
+status: closed
+priority: 2
+tags[2]: ci,release
+created_at: "2026-12-22T17:35:57.066Z"
+updated_at: "2026-12-22T17:36:01.650Z"
+closed_at: "2026-12-22T17:36:01.604Z"
+completed_at: "2026-12-22T17:36:01.604Z"
+author: claude-orchestrator
+acceptance_criteria: The test passes with --date-from-version and with a dated --date-fallback.
+resolution: The test accepts both date policies that Daily Release uses.
+expected_result: A pinned heading day does not fail the release preparation.
+actual_result: test/release-changelog-contract.test.ts passes with the committed scripts and with --date-fallback 2026-12-21 in all changelog scripts.
+files[1]{path,scope}:
+  test/release-changelog-contract.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/release-changelog-contract.test.ts,project,claude-orchestrator,"2026-12-22T17:36:00.313Z",local_mutation,fix/release-date-pin-test
+close_reason: Reviewed by the orchestrator.
+body: ""

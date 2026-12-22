@@ -7,6 +7,18 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { releaseChangelog } from "../scripts/pm-changelog.ts";
 
+/** Undo the heading day that Daily Release pins for its release commit: the fixture has its own release days. */
+const standingPolicy = (script: string): string =>
+  script.replace(/(?<!\S)--date-fallback[ =]\d{4}-\d{2}-\d{2}(?!\S)/u, "--date-from-version");
+
+test("the fixture runs the standing date policy when the release job has pinned the heading day", () => {
+  const script = "node scripts/pm-changelog.ts --date-from-version --check";
+  for (const pin of ["--date-fallback 2026-12-21", "--date-fallback=2026-12-21"]) {
+    assert.equal(standingPolicy(script.replace("--date-from-version", pin)), script);
+  }
+  assert.equal(standingPolicy(script), script);
+});
+
 test("committed release changelog equals the same check after the release tag exists", async t => {
   const root = mkdtempSync(join(tmpdir(), "slack-release-changelog-"));
   const childEnv: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_DATE: "2026-11-10T12:00:00Z", GIT_COMMITTER_DATE: "2026-11-10T12:00:00Z" };
@@ -27,8 +39,8 @@ test("committed release changelog equals the same check after the release tag ex
     run("git", ["tag", "v2026.11.10"]);
     childEnv.GIT_AUTHOR_DATE = "2026-11-11T12:00:00Z"; childEnv.GIT_COMMITTER_DATE = "2026-11-11T12:00:00Z";
     const scripts = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts as Record<string, string>;
-    const args = scripts["changelog:full"].split(/\s+/).slice(2);
-    const check = scripts["changelog:check"].split(/\s+/).slice(2);
+    const args = standingPolicy(scripts["changelog:full"]).split(/\s+/).slice(2);
+    const check = standingPolicy(scripts["changelog:check"]).split(/\s+/).slice(2);
     assert.ok(args.includes("--include-empty"));
     assert.equal(releaseChangelog(check, root), 1, "check refuses a missing output without creating it");
     assert.throws(() => readFileSync(join(root, "CHANGELOG.md")), { code: "ENOENT" });
