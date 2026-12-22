@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.22 - 2026-12-22
+
+### Dependencies
+
+- Bump the pm-toolchain group with 3 updates ([#276](https://github.com/unbraind/pm-slack/pull/276))
+
 ## 2026.12.20 - 2026-12-20
 
 ### Dependencies
