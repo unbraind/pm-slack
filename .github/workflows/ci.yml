@@ -88,6 +88,8 @@ jobs:
 
       - name: Documentation and tracker gates
         if: steps.changes.outputs.code != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           npm run changelog:check
           npm run pack:dry-run
@@ -98,10 +100,14 @@ jobs:
 
       - name: Engines floor quick tests
         if: steps.changes.outputs.code == 'true' && matrix.node-version == 22
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm test
 
       - name: Quick npm release gate
         if: steps.changes.outputs.code == 'true' && matrix.node-version == 26
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm run release:check
 
       - name: Bun and bunx smoke

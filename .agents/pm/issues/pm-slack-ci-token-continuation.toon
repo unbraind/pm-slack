@@ -1,0 +1,21 @@
+id: pm-slack-ci-token-continuation
+title: Authenticate CI release lookups and continue merged releases from their tag
+description: "CI steps read the pinned pm-ops workflow through the GitHub API without a token and failed at random with unverified-offline. The release caller accepted only main, so a merged release stalled when main moved before publication."
+type: Issue
+status: closed
+priority: 2
+tags: []
+created_at: "2026-12-23T14:15:40.118Z"
+updated_at: "2026-12-23T14:18:45.770Z"
+deadline: "2026-12-23T00:00:00.000Z"
+closed_at: "2026-12-23T14:18:45.636Z"
+completed_at: "2026-12-23T14:18:45.636Z"
+author: claude-orchestrator
+estimated_minutes: 30
+acceptance_criteria: "Every CI step that runs the test suite or the release gate has the workflow token, and the caller accepts the publication commit from a release tag."
+repro_steps: "Exhaust the anonymous GitHub API limit of a runner and run npm test: the release caller inspection returns unverified-offline."
+resolution: "Add GH_TOKEN to the CI steps, pin pm-ops v2026.12.23 and declare publication-commit."
+expected_result: "CI resolves the pinned workflow reliably, and a merged release publishes even when main moves."
+actual_result: 4 workflow test files and all static gates pass.
+close_reason: "Fixed random CI failures and stalled releases: test and release steps in CI use the workflow token, and the release caller on pm-ops v2026.12.23 continues a merged release from its tag."
+body: ""

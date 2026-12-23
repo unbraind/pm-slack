@@ -70,6 +70,8 @@ jobs:
           echo "Committed dist/ matches a fresh build."
 
       - name: Full npm release gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm run release:check
 
       - name: Bun package graph smoke
@@ -79,6 +81,8 @@ jobs:
         run: bun test/bun-outbox.acceptance.ts
 
       - name: Full Bun release gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bun run release:check
 
       - name: Five-host packed payload acceptance
