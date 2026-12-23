@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Closed
+
+- Closed: Release changelog contract test fails when the release job pins the heading date ([pm-slack-github-3269b11ea936-278](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-github-3269b11ea936-278.toon))
+
+### Dependencies
+
+- Bump the dependencies group across 1 directory with 2 updates
+
 ## 2026.12.23 - 2026-12-23
 
 ### Fixed
