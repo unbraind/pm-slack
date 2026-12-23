@@ -64,10 +64,10 @@
     "@babel/plugin-syntax-typescript": "8.1.5",
     "@toon-format/toon": "4.4.0",
     "@types/node": "26.6.12",
-    "@unbrained/pm-cli": "2026.12.15",
+    "@unbrained/pm-cli": "2026.12.20",
     "eslint": "10.17.0",
     "jscpd": "5.4.4",
-    "pm-changelog": "2026.12.19",
+    "pm-changelog": "2026.12.20",
     "pm-ops": "2026.12.23",
     "typescript": "7.1.2",
     "yaml": "2.9.1"
