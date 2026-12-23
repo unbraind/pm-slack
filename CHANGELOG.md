@@ -2,13 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- Authenticate CI release lookups and continue merged releases from their tag ([pm-slack-ci-token-continuation](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-ci-token-continuation.toon))
+
 ### Closed
 
 - Closed: Release changelog contract test fails when the release job pins the heading date ([pm-slack-github-3269b11ea936-278](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-github-3269b11ea936-278.toon))
 
 ### Dependencies
 
-- Bump the dependencies group across 1 directory with 2 updates
+- Bump the dependencies group across 1 directory with 2 updates ([#277](https://github.com/unbraind/pm-slack/pull/277))
 
 ## 2026.12.23 - 2026-12-23
 
