@@ -1,21 +1,25 @@
 id: pm-slack-github-3269b11ea936-278
 title: Release changelog contract test fails when the release job pins the heading date
-description: "GH issue #278: https://github.com/unbraind/pm-slack/issues/278 · author @unbraind · created 2026-12-21T23:47:43Z · updated 2026-12-21T23:47:43Z"
+description: "GH issue #278: https://github.com/unbraind/pm-slack/issues/278 · author @unbraind · state reason completed · created 2026-12-21T23:47:43Z · updated 2026-12-22T17:49:47Z"
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[2]: "gh:unbraind/pm-slack#278","github_author:unbraind"
 created_at: "2026-12-21T23:47:43Z"
-updated_at: "2026-12-22T07:33:22.294Z"
+updated_at: "2026-12-23T07:21:02.407Z"
+closed_at: "2026-12-22T17:49:47Z"
+completed_at: "2026-12-22T17:49:47Z"
 author: pm-github
-github_close_reason: ""
-github_closed_at: ""
+release: v2026.12.23
+close_reason: "Closed on GitHub as completed on 2026-12-22T17:49:47Z; closing PR https://github.com/unbraind/pm-slack/pull/281 (\"Accept the pinned release day in the changelog script tests\")"
+github_close_reason: "Closed on GitHub as completed on 2026-12-22T17:49:47Z; closing PR https://github.com/unbraind/pm-slack/pull/281 (\"Accept the pinned release day in the changelog script tests\")"
+github_closed_at: "2026-12-22T17:49:47Z"
 github_created_at: "2026-12-21T23:47:43Z"
 github_link_only: false
 github_number: 278
-github_release: ""
-github_state: open
-github_state_reason: unspecified
-github_updated_at: "2026-12-21T23:47:43Z"
+github_release: v2026.12.23
+github_state: closed
+github_state_reason: completed
+github_updated_at: "2026-12-22T17:49:47Z"
 github_url: "https://github.com/unbraind/pm-slack/issues/278"
 body: "## Problem\n\nThe Daily Release preparation at 23:22Z on 2026-12-21 (run 50924342143) failed in \"Run release checks\" on one test: `test/release-changelog-contract.test.ts` › \"committed release changelog equals the same check after the release tag exists\".\n\n```\n+   '## 2026.11.11 - 2026-12-21\\n' +\n-   '## 2026.11.11 - 2026-11-11\\n' +\n```\n\n## Cause\n\n- The preparation ran after midnight in Vienna but before midnight UTC. The version therefore names 2026-12-22, while the release commit's day is 2026-12-21 UTC.\n- In that case the shared release flow pins the heading. `prepare-release-changelog.ts` replaces `--date-from-version` with `--date-fallback 2026-12-21` in the `changelog:full`, `changelog:check`, `release:notes` and `changelog` scripts. It logs \"Release commit pins the heading to 2026-12-21 in package.json script …\".\n- The test builds its synthetic repository from those live package.json scripts. The fixture's tag is dated 2026-11-11, so the pre-tag output (pinned 2026-12-21) never equals the post-tag output (tag date 2026-11-11).\n\nThe same pin happens for every release prepared with a heading day that differs from the version day, recovery re-releases included. Every such preparation fails here, although the release itself is consistent.\n\nReproduced at main 83a67bf:\n\n- The test passes with the committed scripts.\n- It fails with the exact diff above after replacing `--date-from-version` with `--date-fallback 2026-12-21` in package.json.\n\n## Suggested fix\n\nMake the fixture independent of the release job's heading pin. Two options:\n\n- Map a `--date-fallback <day>` taken from package.json back to `--date-from-version` before running the synthetic release.\n- Date the fixture's release commit and tag on the pinned day.\n\nThen add a case that runs the contract against the pinned form, so the release job's own rewrite is covered.\n\n## Impact today\n\nNone for the 2026.12.22 release: preparations from 06:00Z have equal days and no pin."
