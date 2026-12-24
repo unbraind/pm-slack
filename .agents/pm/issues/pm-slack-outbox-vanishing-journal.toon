@@ -1,0 +1,24 @@
+id: pm-slack-outbox-vanishing-journal
+title: Opening the outbox fails while another process commits
+description: "The ownership check looks at the SQLite journal twice. When a peer's commit deletes the journal in between, opening the outbox fails with storage_unavailable although storage is fine."
+type: Issue
+status: closed
+priority: 1
+tags[2]: concurrency,outbox
+created_at: "2026-12-24T11:16:43.336Z"
+updated_at: "2026-12-24T11:17:09.352Z"
+deadline: "2026-12-24T00:00:00.000Z"
+closed_at: "2026-12-24T11:17:03.558Z"
+completed_at: "2026-12-24T11:17:03.558Z"
+author: claude-orchestrator
+estimated_minutes: 60
+acceptance_criteria: "A journal that disappears during the check does not refuse the outbox; links, shared files and special entries are still refused."
+repro_steps: "Open the outbox in a loop while a second process commits rows. 71 of 20,000 opens failed. It also failed the release check of 2026-12-24 (test 574 in run job 159259336433)."
+resolution: Every sidecar is inspected once; an entry without links or one that vanished counts as absent.
+expected_result: Concurrent processes can open the outbox at any time
+actual_result: "40,000 opens beside a constantly committing process: no failure (before: 71 of 20,000). Two tests fail without the change."
+files[2]{path,scope}:
+  storage-paths.ts,project
+  test/storage-paths.test.ts,project
+close_reason: Fixed opening the outbox while another process commits
+body: ""

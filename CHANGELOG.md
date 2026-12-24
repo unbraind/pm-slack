@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Opening the outbox fails while another process commits ([pm-slack-outbox-vanishing-journal](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-outbox-vanishing-journal.toon))
 - Authenticate CI release lookups and continue merged releases from their tag ([pm-slack-ci-token-continuation](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-ci-token-continuation.toon))
 
 ### Closed
@@ -12,6 +13,7 @@
 
 ### Dependencies
 
+- Bump the pm-toolchain group with 2 updates ([#286](https://github.com/unbraind/pm-slack/pull/286))
 - Bump the dependencies group across 1 directory with 2 updates ([#277](https://github.com/unbraind/pm-slack/pull/277))
 
 ## 2026.12.23 - 2026-12-23
