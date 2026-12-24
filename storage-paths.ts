@@ -5,7 +5,11 @@ import { join } from "node:path";
 
 /** Refuse links, shared file inodes and special files before they become permission-change targets. */
 export function ownedEntry(path: string): Stats {
-  const stat = lstatSync(path);
+  return ownedStat(lstatSync(path));
+}
+
+/** Judge one inspection, so a file that a peer removes meanwhile is never looked up twice. */
+function ownedStat(stat: Stats): Stats {
   if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) || (stat.isFile() && stat.nlink !== 1)) throw new Error("Refuse linked or special storage entries; restore an owned regular file or directory.");
   return stat;
 }
@@ -45,10 +49,10 @@ export function ownedOutboxFile(pmRoot: string, create: boolean): string {
   }
   const file = join(directory, "delivery.sqlite");
   for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-    const path = file + suffix;
-    if (lstatSync(path, { throwIfNoEntry: false })) {
-      if (!ownedEntry(path).isFile()) throw new Error("Outbox storage and sidecars must be owned regular files.");
-    }
+    const stat = lstatSync(file + suffix, { throwIfNoEntry: false });
+    // SQLite deletes its journal after every commit. An entry without links is already gone.
+    if (!stat || (suffix !== "" && stat.nlink === 0)) continue;
+    if (!ownedStat(stat).isFile()) throw new Error("Outbox storage and sidecars must be owned regular files.");
   }
   return file;
 }

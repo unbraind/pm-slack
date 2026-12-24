@@ -2,7 +2,7 @@
 import { testTime } from './support/depth.ts';
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -149,6 +149,28 @@ test("a peer directory creation is accepted while actual creation failures refus
     } finally { fs.mkdirSync = original; syncBuiltinESMExports(); }
   }
 });
+
+for (const [moment, links] of [["right after", 1], ["during", 0]] as const) {
+  test(`a journal that a peer's commit removes ${moment} its inspection does not refuse the outbox`, (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "slack-journal-race-"));
+    const lookup = fs.lstatSync;
+    t.after(() => { fs.lstatSync = lookup; syncBuiltinESMExports(); rmSync(directory, { recursive: true, force: true }); });
+    const file = ownedOutboxFile(directory, true);
+    writeFileSync(file, "");
+    writeFileSync(file + "-journal", "");
+    let inspections = 0;
+    fs.lstatSync = ((path: string, options?: object) => {
+      const stat = lookup(path, options);
+      if (path !== file + "-journal" || !stat) return stat;
+      inspections += 1;
+      unlinkSync(path);
+      return Object.assign(stat, { nlink: links });
+    }) as typeof fs.lstatSync;
+    syncBuiltinESMExports();
+    assert.equal(ownedOutboxFile(directory, true), file);
+    assert.equal(inspections, 1);
+  });
+}
 
 test("no command, archive probe or cleanup reintroduces pathname chmod or recursive shell chmod", () => {
   const root = resolve(import.meta.dirname, "..");
