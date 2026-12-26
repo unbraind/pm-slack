@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.26 - 2026-12-26
+
+### Dependencies
+
+- Bump pm-changelog ([#291](https://github.com/unbraind/pm-slack/pull/291))
+
 ## 2026.12.25 - 2026-12-25
 
 ### Dependencies
