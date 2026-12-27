@@ -29,7 +29,7 @@
  *                                    First matching rule wins; unset fields fall back to the defaults.
  */
 import https from "node:https";
-import { validateSlackWirePayload, slackCompilationToon, SlackCompilationError } from "./payload-compilation.js";
+import { validateSlackWirePayload, slackCompilationToon, SlackCompilationError, SLACK_PAYLOAD_BOUNDS } from "./payload-compilation.js";
 import { runSlackCompilationCommand } from "./payload-command.js";
 export { compileSlackPayload, compileSlackItem, validateSlackWirePayload, SlackCompilationError, SLACK_PAYLOAD_BOUNDS } from "./payload-compilation.js";
 import { deriveSlackDeliveryOutcome } from "./delivery-evidence.js";
@@ -790,10 +790,10 @@ function eventReason(item, event) {
 /**
  * Keep the texts of an item from being read as Slack markup. Slack takes `<…>` as a link or a mention, so a title with
  * `<!channel>` would notify everybody and `List<T>` would lose its `<T>`. Mentions come from the mention map instead.
- * A `plain_text` object needs the text as it is.
+ * A `plain_text` object needs the text as it is. With `titleMarkup`, the title is a line that somebody wrote as markup.
  */
-function itemForMrkdwn(item) {
-    return Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === "string"
+function itemForMrkdwn(item, titleMarkup = false) {
+    return Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === "string" && !(titleMarkup && key === "title")
             ? value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : value]));
 }
 /**
@@ -810,10 +810,11 @@ function itemForMrkdwn(item) {
  * @param event - The lifecycle event kind.
  * @param channel - Optional resolved channel, echoed as an italic footer line.
  * @param mention - Optional pre-resolved assignee mention token.
+ * @param titleMarkup - Whether the title is a line that somebody wrote as markup.
  * @returns The composed mrkdwn message string.
  */
-function buildTextMessage(source, event, channel, mention) {
-    const item = itemForMrkdwn(source);
+function buildTextMessage(source, event, channel, mention, titleMarkup = false) {
+    const item = itemForMrkdwn(source, titleMarkup);
     const type = itemTypeLabel(item);
     const meta = EVENT_META[event];
     let msg = `*[${type}]* ${item.title} ${meta.verb} ${meta.emoji}`;
@@ -846,7 +847,7 @@ function buildTextMessage(source, event, channel, mention) {
 // ---------------------------------------------------------------------------
 /** Supported template placeholders mapped to their source values. */
 function templateReplacements(source, event, opts) {
-    const item = itemForMrkdwn(source);
+    const item = itemForMrkdwn(source, opts.titleMarkup);
     const meta = EVENT_META[event];
     return {
         title: item.title ?? "",
@@ -930,6 +931,11 @@ function truncate(text, max) {
 function truncateMrkdwn(text, max) {
     const cut = truncate(text, max);
     return cut === text ? text : cut.replace(/&[a-z]*…$/, "…");
+}
+/** Shorten a message that only escaping made too long. One that was too long before is still refused, not cut in silence. */
+function fitEscapedText(text) {
+    const { text: max } = SLACK_PAYLOAD_BOUNDS;
+    return text.replace(/&(?:amp|lt|gt);/g, "x").length <= max ? truncateMrkdwn(text, max) : text;
 }
 /**
  * Build a `section.fields` array that Slack will accept.
@@ -1033,7 +1039,7 @@ function buildItemBlockKit(source, event, opts = {}) {
         type: "context",
         elements: [{ type: "mrkdwn", text: `🤖 pm-slack · ${footerBits.join(" · ")}` }],
     });
-    const fallback = buildTextMessage(source, event, opts.channel, opts.mention);
+    const fallback = buildTextMessage(source, event, opts.channel, opts.mention, opts.titleMarkup);
     return { blocks, fallback };
 }
 /**
@@ -1045,13 +1051,13 @@ function buildItemPayload(item, event, format, opts = {}) {
     const template = opts.template ?? process.env.PM_SLACK_TEMPLATE;
     const custom = format === "custom" && template;
     if (custom || format === "text") {
-        const text = custom ? buildCustomMessage(item, event, custom, opts) : buildTextMessage(item, event, opts.channel, opts.mention);
+        const text = custom ? buildCustomMessage(item, event, custom, opts) : buildTextMessage(item, event, opts.channel, opts.mention, opts.titleMarkup);
         const body = opts.note && opts.note.trim() ? `${text}\n${opts.note.trim()}` : text;
-        return { text: body, mrkdwn: true, ...(opts.channel ? { channel: opts.channel } : {}) };
+        return { text: fitEscapedText(body), mrkdwn: true, ...(opts.channel ? { channel: opts.channel } : {}) };
     }
     const { blocks, fallback } = buildItemBlockKit(item, event, opts);
     return {
-        text: fallback,
+        text: fitEscapedText(fallback),
         blocks,
         mrkdwn: true,
         ...(opts.channel ? { channel: opts.channel } : {}),
@@ -1324,7 +1330,7 @@ const DIGEST_BUCKET_META = {
 const DIGEST_ORDER = ["created", "closed", "in_progress", "blocked"];
 /** A short "id title" line per item, capped so the digest stays readable. */
 function digestItemLines(items, max = 5) {
-    const lines = items.slice(0, max).map(itemForMrkdwn).map((i) => `• ${i.id} — ${i.title ?? "(untitled)"}`);
+    const lines = items.slice(0, max).map((item) => itemForMrkdwn(item)).map((i) => `• ${i.id} — ${i.title ?? "(untitled)"}`);
     if (items.length > max)
         lines.push(`• …and ${items.length - max} more`);
     return lines;
@@ -1440,14 +1446,14 @@ function buildDigestBlockKit(summary, channel) {
 function buildDigestPayload(summary, format, channel) {
     if (format === "text") {
         return {
-            text: buildDigestText(summary, channel),
+            text: fitEscapedText(buildDigestText(summary, channel)),
             mrkdwn: true,
             ...(channel ? { channel } : {}),
         };
     }
     const { blocks, fallback } = buildDigestBlockKit(summary, channel);
     return {
-        text: fallback,
+        text: fitEscapedText(fallback),
         blocks,
         mrkdwn: true,
         ...(channel ? { channel } : {}),
@@ -2499,6 +2505,7 @@ export default defineExtension({
                         ...buildItemPayload(item, event, format, {
                             channel: effectiveChannel,
                             note: text && text !== title ? text : undefined,
+                            titleMarkup: readStrOption(options, "title") === undefined,
                             ...messageOptions,
                         }),
                         ...(threadTs ? { thread_ts: threadTs } : {}),

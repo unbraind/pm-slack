@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { __test__ } from "../index.ts";
+import { harness } from "./support/extension.ts";
+import { __test__, validateSlackWirePayload } from "../index.ts";
 
 const { aggregateDigest, buildDigestPayload, buildItemPayload } = __test__;
 
@@ -48,5 +49,26 @@ test("a cut never leaves half of an escaped character", () => {
   for (let pad = 2970; pad < 3000; pad++) {
     const text = markup(buildItemPayload({ ...item, blocked_reason: `${"x".repeat(pad)}${"<".repeat(20)}` }, "block", "blockkit", {})).split("*Reason:* ")[1].split("\n")[0];
     assert.match(text, /(?:x|&lt;)…$/);
+  }
+});
+
+test("--text keeps its markup when it is a single line, a title does not", async () => {
+  /** Preview an ad-hoc message. */
+  const preview = async (options: Record<string, unknown>) => {
+    const { result } = await (await harness()).runCommand({ command: "slack notify", options: { ...options, dryRun: true } });
+    return markup((result as { payload: { text: string; blocks?: unknown[] } }).payload);
+  };
+  for (const format of ["text", "blockkit"]) {
+    assert.match(await preview({ text: "Deploy *done* <!here>", format }), /Deploy \*done\* <!here>/);
+    assert.match(await preview({ title: "Deploy <!here>", format }), /Deploy &lt;!here&gt;/);
+  }
+});
+
+test("a text that grows by escaping still fits into a message", () => {
+  const long = { ...item, blocked_reason: "R&D ".repeat(900) };
+  for (const format of ["blockkit", "text", "custom"] as const) {
+    const payload = validateSlackWirePayload(buildItemPayload(long, "block", format, { template: "{title} {reason}" }));
+    assert.ok(payload.text.length <= 4000);
+    assert.match(payload.text, /(?:R|&amp;|D|D )…$/);
   }
 });

@@ -343,9 +343,10 @@ declare function resolveItemUrl(item: PmItem, override?: string): {
  * @param event - The lifecycle event kind.
  * @param channel - Optional resolved channel, echoed as an italic footer line.
  * @param mention - Optional pre-resolved assignee mention token.
+ * @param titleMarkup - Whether the title is a line that somebody wrote as markup.
  * @returns The composed mrkdwn message string.
  */
-declare function buildTextMessage(source: PmItem, event: EventKind, channel?: string, mention?: string): string;
+declare function buildTextMessage(source: PmItem, event: EventKind, channel?: string, mention?: string, titleMarkup?: boolean): string;
 /**
  * Render a custom template by replacing {placeholder} tokens with values
  * from the item/event context. Unknown tokens are kept verbatim so typos are
@@ -386,6 +387,8 @@ interface BlockKitOptions {
     channel?: string;
     /** Extra free-form body appended as a section (e.g. from `--text`). */
     note?: string;
+    /** The title is the first line of `--text`, which its author writes as markup. */
+    titleMarkup?: boolean;
     /** Pre-resolved Slack mention token for the assignee (e.g. `<@U123>`). */
     mention?: string;
     /** Resolved item/GitHub URL for an action button. */
