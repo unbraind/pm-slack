@@ -339,14 +339,13 @@ declare function resolveItemUrl(item: PmItem, override?: string): {
  * channel tag are appended when supplied. This is both the standalone `text`
  * format and the Block Kit fallback produced by {@link buildItemBlockKit}.
  *
- * @param source - The item the event applies to; its texts are escaped here.
+ * @param item - The item the event applies to, with its texts ready for markup (see {@link fitMessage}).
  * @param event - The lifecycle event kind.
  * @param channel - Optional resolved channel, echoed as an italic footer line.
  * @param mention - Optional pre-resolved assignee mention token.
- * @param titleMarkup - Whether the title is a line that somebody wrote as markup.
  * @returns The composed mrkdwn message string.
  */
-declare function buildTextMessage(source: PmItem, event: EventKind, channel?: string, mention?: string, titleMarkup?: boolean): string;
+declare function buildTextMessage(item: PmItem, event: EventKind, channel?: string, mention?: string): string;
 /**
  * Render a custom template by replacing {placeholder} tokens with values
  * from the item/event context. Unknown tokens are kept verbatim so typos are
@@ -550,7 +549,7 @@ declare function aggregateDigest(items: DigestItem[], cutoffMs: number, windowLa
  * @param channel - Optional resolved channel, echoed as an italic footer line.
  * @returns The composed mrkdwn digest string.
  */
-declare function buildDigestText(summary: DigestSummary, channel?: string): string;
+declare function buildDigestText(summary: DigestSummary, channel?: string, show?: (item: DigestItem) => DigestItem): string;
 /**
  * Build the Slack Block Kit blocks (plus a plain-text fallback) for the digest.
  *

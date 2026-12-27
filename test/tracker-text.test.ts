@@ -64,11 +64,21 @@ test("--text keeps its markup when it is a single line, a title does not", async
   }
 });
 
-test("a text that grows by escaping still fits into a message", () => {
+test("when escaping makes a message too long, the texts of the item get shorter and the rest stays", () => {
   const long = { ...item, blocked_reason: "R&D ".repeat(900) };
   for (const format of ["blockkit", "text", "custom"] as const) {
-    const payload = validateSlackWirePayload(buildItemPayload(long, "block", format, { template: "{title} {reason}" }));
-    assert.ok(payload.text.length <= 4000);
-    assert.match(payload.text, /(?:R|&amp;|D|D )…$/);
+    const payload = validateSlackWirePayload(buildItemPayload(long, "block", format, { template: "{title} {reason} {mention}", mention: "<@U1>", note: "Ask *Ada*" }));
+    assert.match(payload.text, /R&amp;D [^]*…[^]*<@U1>/, format);
+    if (format !== "blockkit") assert.match(payload.text, /\nAsk \*Ada\*$/);
+  }
+  const items = Array.from({ length: 5 }, (_, index) => ({ ...item, id: `demo-${index}`, title: "R&D ".repeat(80) }));
+  const digest = validateSlackWirePayload(buildDigestPayload(aggregateDigest(items, Date.parse("2026-12-20T00:00:00Z"), "last 7 days"), "text", "#team"));
+  assert.match(digest.text, /…\n[^]*_Channel: #team_$/);
+});
+
+test("a message that is too long without escaping, or that cannot get short enough, is refused and not cut", () => {
+  for (const template of [`&amp;${"x".repeat(4000)}`, "{title}".repeat(70)]) {
+    const payload = buildItemPayload({ ...item, title: "&".repeat(50) }, "block", "custom", { template });
+    assert.throws(() => validateSlackWirePayload(payload), { code: "invalid_input" });
   }
 });
