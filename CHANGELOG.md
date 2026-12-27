@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- A title with Slack markup can notify a whole channel ([pm-slack-tracker-text](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-tracker-text.toon))
+
 ## 2026.12.27 - 2026-12-27
 
 ### Dependencies

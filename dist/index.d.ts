@@ -339,13 +339,13 @@ declare function resolveItemUrl(item: PmItem, override?: string): {
  * channel tag are appended when supplied. This is both the standalone `text`
  * format and the Block Kit fallback produced by {@link buildItemBlockKit}.
  *
- * @param item - The item the event applies to.
+ * @param source - The item the event applies to; its texts are escaped here.
  * @param event - The lifecycle event kind.
  * @param channel - Optional resolved channel, echoed as an italic footer line.
  * @param mention - Optional pre-resolved assignee mention token.
  * @returns The composed mrkdwn message string.
  */
-declare function buildTextMessage(item: PmItem, event: EventKind, channel?: string, mention?: string): string;
+declare function buildTextMessage(source: PmItem, event: EventKind, channel?: string, mention?: string): string;
 /**
  * Render a custom template by replacing {placeholder} tokens with values
  * from the item/event context. Unknown tokens are kept verbatim so typos are
@@ -406,12 +406,12 @@ interface BlockKitOptions {
  * {@link truncate} so no block can exceed Slack's limits and reject the message.
  * The fallback mirrors {@link buildTextMessage}.
  *
- * @param item - The item the event applies to.
+ * @param source - The item the event applies to; its texts are escaped here.
  * @param event - The lifecycle event kind.
  * @param opts - Optional channel, note, mention, link, and template overrides.
  * @returns The `blocks` array and the plain-text fallback string.
  */
-declare function buildItemBlockKit(item: PmItem, event: EventKind, opts?: BlockKitOptions): {
+declare function buildItemBlockKit(source: PmItem, event: EventKind, opts?: BlockKitOptions): {
     blocks: SlackBlock[];
     fallback: string;
 };

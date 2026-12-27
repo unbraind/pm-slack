@@ -788,6 +788,15 @@ function eventReason(item, event) {
     return undefined;
 }
 /**
+ * Keep the texts of an item from being read as Slack markup. Slack takes `<…>` as a link or a mention, so a title with
+ * `<!channel>` would notify everybody and `List<T>` would lose its `<T>`. Mentions come from the mention map instead.
+ * A `plain_text` object needs the text as it is.
+ */
+function itemForMrkdwn(item) {
+    return Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === "string"
+            ? value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : value]));
+}
+/**
  * Build the plain-text (mrkdwn) Slack message for a single item event.
  *
  * Composes a one-line header from the item type, title, and the event's verb
@@ -797,13 +806,14 @@ function eventReason(item, event) {
  * channel tag are appended when supplied. This is both the standalone `text`
  * format and the Block Kit fallback produced by {@link buildItemBlockKit}.
  *
- * @param item - The item the event applies to.
+ * @param source - The item the event applies to; its texts are escaped here.
  * @param event - The lifecycle event kind.
  * @param channel - Optional resolved channel, echoed as an italic footer line.
  * @param mention - Optional pre-resolved assignee mention token.
  * @returns The composed mrkdwn message string.
  */
-function buildTextMessage(item, event, channel, mention) {
+function buildTextMessage(source, event, channel, mention) {
+    const item = itemForMrkdwn(source);
     const type = itemTypeLabel(item);
     const meta = EVENT_META[event];
     let msg = `*[${type}]* ${item.title} ${meta.verb} ${meta.emoji}`;
@@ -835,7 +845,8 @@ function buildTextMessage(item, event, channel, mention) {
 // typos are visible rather than silently dropped.
 // ---------------------------------------------------------------------------
 /** Supported template placeholders mapped to their source values. */
-function templateReplacements(item, event, opts) {
+function templateReplacements(source, event, opts) {
+    const item = itemForMrkdwn(source);
     const meta = EVENT_META[event];
     return {
         title: item.title ?? "",
@@ -915,6 +926,11 @@ function truncate(text, max) {
     }
     return out + "…";
 }
+/** Truncate markup without leaving half of an escaped character such as `&lt;` before the ellipsis. */
+function truncateMrkdwn(text, max) {
+    const cut = truncate(text, max);
+    return cut === text ? text : cut.replace(/&[a-z]*…$/, "…");
+}
 /**
  * Build a `section.fields` array that Slack will accept.
  *
@@ -930,7 +946,7 @@ function truncate(text, max) {
 function sectionFields(texts) {
     return texts
         .slice(0, SLACK_SECTION_FIELDS_MAX)
-        .map((text) => ({ type: "mrkdwn", text: truncate(text, SLACK_SECTION_FIELD_TEXT_MAX) }));
+        .map((text) => ({ type: "mrkdwn", text: truncateMrkdwn(text, SLACK_SECTION_FIELD_TEXT_MAX) }));
 }
 /**
  * Build the Slack Block Kit blocks (plus a plain-text fallback) for an item event.
@@ -942,12 +958,13 @@ function sectionFields(texts) {
  * {@link truncate} so no block can exceed Slack's limits and reject the message.
  * The fallback mirrors {@link buildTextMessage}.
  *
- * @param item - The item the event applies to.
+ * @param source - The item the event applies to; its texts are escaped here.
  * @param event - The lifecycle event kind.
  * @param opts - Optional channel, note, mention, link, and template overrides.
  * @returns The `blocks` array and the plain-text fallback string.
  */
-function buildItemBlockKit(item, event, opts = {}) {
+function buildItemBlockKit(source, event, opts = {}) {
+    const item = itemForMrkdwn(source);
     const type = itemTypeLabel(item);
     const meta = EVENT_META[event];
     const blocks = [];
@@ -955,7 +972,7 @@ function buildItemBlockKit(item, event, opts = {}) {
         type: "header",
         text: {
             type: "plain_text",
-            text: truncate(`${meta.emoji} ${item.title}`, SLACK_HEADER_TEXT_MAX),
+            text: truncate(`${meta.emoji} ${source.title}`, SLACK_HEADER_TEXT_MAX),
             emoji: true,
         },
     });
@@ -981,7 +998,7 @@ function buildItemBlockKit(item, event, opts = {}) {
     if (reason) {
         blocks.push({
             type: "section",
-            text: { type: "mrkdwn", text: truncate(`*Reason:* ${reason}`, SLACK_SECTION_TEXT_MAX) },
+            text: { type: "mrkdwn", text: truncateMrkdwn(`*Reason:* ${reason}`, SLACK_SECTION_TEXT_MAX) },
         });
     }
     if (opts.note) {
@@ -1016,7 +1033,7 @@ function buildItemBlockKit(item, event, opts = {}) {
         type: "context",
         elements: [{ type: "mrkdwn", text: `🤖 pm-slack · ${footerBits.join(" · ")}` }],
     });
-    const fallback = buildTextMessage(item, event, opts.channel, opts.mention);
+    const fallback = buildTextMessage(source, event, opts.channel, opts.mention);
     return { blocks, fallback };
 }
 /**
@@ -1307,7 +1324,7 @@ const DIGEST_BUCKET_META = {
 const DIGEST_ORDER = ["created", "closed", "in_progress", "blocked"];
 /** A short "id title" line per item, capped so the digest stays readable. */
 function digestItemLines(items, max = 5) {
-    const lines = items.slice(0, max).map((i) => `• ${i.id} — ${i.title ?? "(untitled)"}`);
+    const lines = items.slice(0, max).map(itemForMrkdwn).map((i) => `• ${i.id} — ${i.title ?? "(untitled)"}`);
     if (items.length > max)
         lines.push(`• …and ${items.length - max} more`);
     return lines;
@@ -1389,7 +1406,7 @@ function buildDigestBlockKit(summary, channel) {
             type: "section",
             text: {
                 type: "mrkdwn",
-                text: truncate(`${meta.emoji} *${meta.label}* (${items.length})\n${digestItemLines(items).join("\n")}`, SLACK_SECTION_TEXT_MAX),
+                text: truncateMrkdwn(`${meta.emoji} *${meta.label}* (${items.length})\n${digestItemLines(items).join("\n")}`, SLACK_SECTION_TEXT_MAX),
             },
         });
     }
