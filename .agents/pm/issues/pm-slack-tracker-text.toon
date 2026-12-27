@@ -1,0 +1,26 @@
+id: pm-slack-tracker-text
+title: A title with Slack markup can notify a whole channel
+description: "Messages, cards, templates and the digest took titles, reasons and names into Slack markup without escaping. An item titled 'Warn <!channel>' notified everybody in the channel, and List<T> lost its <T>. Messages are sent on each change of an item, so this could happen without anybody posting on purpose."
+type: Issue
+status: closed
+priority: 1
+tags[2]: security,slack
+created_at: "2026-12-27T18:38:44.814Z"
+updated_at: "2026-12-27T18:38:50.600Z"
+closed_at: "2026-12-27T18:38:49.832Z"
+completed_at: "2026-12-27T18:38:49.832Z"
+author: claude-orchestrator
+acceptance_criteria: "Text of an item is escaped wherever Slack reads markup; mentions from the map, --text and the template keep their markup; plain text objects show the text as it is"
+repro_steps: Run pm slack notify --dry-run with a title that contains <!channel>
+resolution: "itemForMrkdwn escapes the strings of an item for the message, the card, the template and the digest"
+expected_result: Only mentions of the map are mentions
+actual_result: Tests look for markup in every payload
+files[2]{path,scope}:
+  index.ts,project
+  test/tracker-text.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/tracker-text.test.ts,project,claude-orchestrator,"2026-12-27T18:38:49.047Z",local_mutation,fix/escape-tracker-text
+docs[1]{path,scope}:
+  README.md,project
+close_reason: Text of items is escaped for Slack
+body: ""

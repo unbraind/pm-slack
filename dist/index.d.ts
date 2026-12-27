@@ -339,7 +339,7 @@ declare function resolveItemUrl(item: PmItem, override?: string): {
  * channel tag are appended when supplied. This is both the standalone `text`
  * format and the Block Kit fallback produced by {@link buildItemBlockKit}.
  *
- * @param item - The item the event applies to.
+ * @param item - The item the event applies to, with its texts ready for markup (see {@link fitMessage}).
  * @param event - The lifecycle event kind.
  * @param channel - Optional resolved channel, echoed as an italic footer line.
  * @param mention - Optional pre-resolved assignee mention token.
@@ -386,6 +386,8 @@ interface BlockKitOptions {
     channel?: string;
     /** Extra free-form body appended as a section (e.g. from `--text`). */
     note?: string;
+    /** The title is the first line of `--text`, which its author writes as markup. */
+    titleMarkup?: boolean;
     /** Pre-resolved Slack mention token for the assignee (e.g. `<@U123>`). */
     mention?: string;
     /** Resolved item/GitHub URL for an action button. */
@@ -406,12 +408,12 @@ interface BlockKitOptions {
  * {@link truncate} so no block can exceed Slack's limits and reject the message.
  * The fallback mirrors {@link buildTextMessage}.
  *
- * @param item - The item the event applies to.
+ * @param source - The item the event applies to; its texts are escaped here.
  * @param event - The lifecycle event kind.
  * @param opts - Optional channel, note, mention, link, and template overrides.
  * @returns The `blocks` array and the plain-text fallback string.
  */
-declare function buildItemBlockKit(item: PmItem, event: EventKind, opts?: BlockKitOptions): {
+declare function buildItemBlockKit(source: PmItem, event: EventKind, opts?: BlockKitOptions): {
     blocks: SlackBlock[];
     fallback: string;
 };
@@ -547,7 +549,7 @@ declare function aggregateDigest(items: DigestItem[], cutoffMs: number, windowLa
  * @param channel - Optional resolved channel, echoed as an italic footer line.
  * @returns The composed mrkdwn digest string.
  */
-declare function buildDigestText(summary: DigestSummary, channel?: string): string;
+declare function buildDigestText(summary: DigestSummary, channel?: string, show?: (item: DigestItem) => DigestItem): string;
 /**
  * Build the Slack Block Kit blocks (plus a plain-text fallback) for the digest.
  *

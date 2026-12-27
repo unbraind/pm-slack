@@ -323,6 +323,12 @@ export PM_SLACK_ROUTES='[
 
 ---
 
+## Text of items
+
+Titles, reasons, names and ids are escaped before they go into a message. `List<T>` keeps its `<T>`, and an item titled
+`Warn <!channel>` notifies nobody. This also holds for the placeholders of `PM_SLACK_TEMPLATE`. The template itself,
+`--text` and the mention map are written on purpose, so their markup works.
+
 ## Assignee @mentions
 
 Map a pm item's `assignee` to a Slack user (or group) id (or a human `@handle`)
