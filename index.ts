@@ -946,8 +946,8 @@ function eventReason(item: PmItem, event: EventKind): string | undefined {
  * `<!channel>` would notify everybody and `List<T>` would lose its `<T>`. Mentions come from the mention map instead.
  * A `plain_text` object needs the text as it is. With `titleMarkup`, the title is a line that somebody wrote as markup.
  */
-function itemForMrkdwn<T extends object>(item: T, titleMarkup = false): T {
-  return Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === "string" && !(titleMarkup && key === "title")
+function itemForMrkdwn<T extends object>(item: T, titleMarkup?: boolean): T {
+  return Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === "string" && !(titleMarkup === true && key === "title")
     ? value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") : value])) as T;
 }
 
@@ -1095,7 +1095,7 @@ function fitMessage(render: (show: <T extends object>(item: T) => T) => string, 
   const { text: max } = SLACK_PAYLOAD_BOUNDS;
   const full = render((item) => itemForMrkdwn(item, titleMarkup));
   if (full.length <= max || render((item) => item).length > max) return full;
-  for (const cap of [1600, 800, 400, 200, 100, 50]) {
+  for (const cap of [1600, 800, 400, 200, 100, 50, 20, 10, 5]) {
     const shorter = render((item) => itemForMrkdwn(Object.fromEntries(Object.entries(item)
       .map(([key, value]) => [key, typeof value === "string" ? truncate(value, cap) : value])) as typeof item, titleMarkup));
     if (shorter.length <= max) return shorter;
@@ -1566,7 +1566,7 @@ const DIGEST_ORDER: DigestBucket[] = ["created", "closed", "in_progress", "block
 
 /** A short "id title" line per item, capped so the digest stays readable. */
 function digestItemLines(items: DigestItem[], show: (item: DigestItem) => DigestItem = itemForMrkdwn, max = 5): string[] {
-  const lines = items.slice(0, max).map(show).map((i) => `• ${i.id} — ${i.title ?? "(untitled)"}`);
+  const lines = items.slice(0, max).map((item) => show(item)).map((i) => `• ${i.id} — ${i.title ?? "(untitled)"}`);
   if (items.length > max) lines.push(`• …and ${items.length - max} more`);
   return lines;
 }

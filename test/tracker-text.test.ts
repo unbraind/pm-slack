@@ -37,10 +37,10 @@ test("a message that somebody writes on purpose keeps its markup, and the title 
 });
 
 test("the digest escapes titles too", () => {
-  const summary = aggregateDigest([item], Date.parse("2026-12-20T00:00:00Z"), "last 7 days");
+  const summary = aggregateDigest([item, { ...item, id: "demo-2" }, { ...item, id: "demo-3" }], Date.parse("2026-12-20T00:00:00Z"), "last 7 days");
   for (const format of ["blockkit", "text"] as const) {
     const text = markup(buildDigestPayload(summary, format));
-    assert.match(text, /• demo-1 — Parse List&lt;T&gt; &amp; warn &lt;!channel&gt;/);
+    for (const id of ["demo-1", "demo-2", "demo-3"]) assert.ok(text.includes(`• ${id} — Parse List&lt;T&gt; &amp; warn &lt;!channel&gt;`), id);
     assert.equal(text.match(/<[^>]*>/), null);
   }
 });
@@ -71,14 +71,16 @@ test("when escaping makes a message too long, the texts of the item get shorter 
     assert.match(payload.text, /R&amp;D [^]*…[^]*<@U1>/, format);
     if (format !== "blockkit") assert.match(payload.text, /\nAsk \*Ada\*$/);
   }
+  const narrow = buildItemPayload({ ...item, title: "&".repeat(40) }, "block", "custom", { template: `${"x".repeat(3900)}{title}` });
+  assert.match(validateSlackWirePayload(narrow).text, /^x{3900}(?:&amp;)+…$/, "even little room is used");
   const items = Array.from({ length: 5 }, (_, index) => ({ ...item, id: `demo-${index}`, title: "R&D ".repeat(80) }));
   const digest = validateSlackWirePayload(buildDigestPayload(aggregateDigest(items, Date.parse("2026-12-20T00:00:00Z"), "last 7 days"), "text", "#team"));
   assert.match(digest.text, /…\n[^]*_Channel: #team_$/);
 });
 
 test("a message that is too long without escaping, or that cannot get short enough, is refused and not cut", () => {
-  for (const template of [`&amp;${"x".repeat(4000)}`, "{title}".repeat(70)]) {
-    const payload = buildItemPayload({ ...item, title: "&".repeat(50) }, "block", "custom", { template });
+  for (const template of [`&amp;${"x".repeat(4000)}`, "{title}".repeat(200)]) {
+    const payload = buildItemPayload({ ...item, title: "&".repeat(20) }, "block", "custom", { template });
     assert.throws(() => validateSlackWirePayload(payload), { code: "invalid_input" });
   }
 });
