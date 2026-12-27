@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.27 - 2026-12-27
+
+### Dependencies
+
+- Bump the pm-github-workflows group with 2 updates ([#293](https://github.com/unbraind/pm-slack/pull/293))
+
 ## 2026.12.26 - 2026-12-26
 
 ### Dependencies
