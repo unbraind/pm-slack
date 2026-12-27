@@ -73,6 +73,10 @@ test("when escaping makes a message too long, the texts of the item get shorter 
   }
   const narrow = buildItemPayload({ ...item, title: "&".repeat(40) }, "block", "custom", { template: `${"x".repeat(3900)}{title}` });
   assert.match(validateSlackWirePayload(narrow).text, /^x{3900}(?:&amp;)+…$/, "even little room is used");
+  const named = buildItemPayload({ ...item, id: "demo-12345", title: "&".repeat(29) }, "block", "custom", { template: `${"x".repeat(3950)}{id} {title}` });
+  assert.match(validateSlackWirePayload(named).text, /demo-12345 (?:&amp;)+…$/, "an id stays whole");
+  const linked = { ...item, title: "See <https://example.com/report|the report>", blocked_reason: "R&D ".repeat(900) };
+  assert.match(buildItemPayload(linked, "block", "text", { titleMarkup: true }).text, /<https:\/\/example\.com\/report\|the report>[^]*…/, "so does a line of --text");
   const items = Array.from({ length: 5 }, (_, index) => ({ ...item, id: `demo-${index}`, title: "R&D ".repeat(80) }));
   const digest = validateSlackWirePayload(buildDigestPayload(aggregateDigest(items, Date.parse("2026-12-20T00:00:00Z"), "last 7 days"), "text", "#team"));
   assert.match(digest.text, /…\n[^]*_Channel: #team_$/);

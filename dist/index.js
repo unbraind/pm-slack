@@ -939,9 +939,11 @@ function fitMessage(render, titleMarkup = false) {
     const full = render((item) => itemForMrkdwn(item, titleMarkup));
     if (full.length <= max || render((item) => item).length > max)
         return full;
+    // Half an id names nothing, and a title from --text may contain a link.
+    const whole = new Set(titleMarkup ? ["id", "title"] : ["id"]);
     for (const cap of [1600, 800, 400, 200, 100, 50, 20, 10, 5]) {
         const shorter = render((item) => itemForMrkdwn(Object.fromEntries(Object.entries(item)
-            .map(([key, value]) => [key, typeof value === "string" ? truncate(value, cap) : value])), titleMarkup));
+            .map(([key, value]) => [key, typeof value === "string" && !whole.has(key) ? truncate(value, cap) : value])), titleMarkup));
         if (shorter.length <= max)
             return shorter;
     }
