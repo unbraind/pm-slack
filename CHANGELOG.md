@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Run the Bun gate of CI Deep at quick depth ([pm-slack-quick-bun-gate](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-quick-bun-gate.toon))
 - Install the pinned release npm into a job-local prefix ([pm-slack-i7ug](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-i7ug.toon)) (recorded late, declared release v2026.11.18)
 
 ### Other
