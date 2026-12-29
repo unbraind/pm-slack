@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The digest leaves out items of package types ([pm-slack-package-types](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-package-types.toon))
+
+### Dependencies
+
+- Bump the pm-toolchain group with 3 updates ([#298](https://github.com/unbraind/pm-slack/pull/298))
+
 ## 2026.12.28 - 2026-12-28
 
 ### Security

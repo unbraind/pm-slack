@@ -35,7 +35,8 @@ export { compileSlackPayload, compileSlackItem, validateSlackWirePayload, SlackC
 import { deriveSlackDeliveryOutcome } from "./delivery-evidence.js";
 export { deriveSlackDeliveryOutcome } from "./delivery-evidence.js";
 import http from "node:http";
-import { getActiveExtensionRegistrations, getItemPath, isTimestampLiteral, listAllComplete, listMutationEvents, locateItem, readHistorySnapshot, readLocatedItem, readSettings, normalizeStatusInputWithRegistry, replayHistoryToTarget, resolveItemTypeRegistry, resolveRuntimeStatusRegistry, verifyHistoryEntries } from "@unbrained/pm-cli/sdk";
+import { getActiveExtensionRegistrations, getItemPath, isTimestampLiteral, listMutationEvents, locateItem, readHistorySnapshot, readLocatedItem, readSettings, normalizeStatusInputWithRegistry, replayHistoryToTarget, resolveItemTypeRegistry, resolveRuntimeStatusRegistry, verifyHistoryEntries } from "@unbrained/pm-cli/sdk";
+import { readCompleteItems } from "./package-types.js";
 import { existsSync, readdirSync } from "node:fs";
 import { SlackOutbox, OutboxError, slackDestination, validateOutboxIntent, readSlackRoutingEvidence, currentOutboxSendContext, migrateSlackDestinations } from "./outbox.js";
 import { destinationMigrationToon } from "./destination-migration.js";
@@ -2676,10 +2677,10 @@ export default defineExtension({
                     }
                     const pmRoot = ctx.pm_root ?? path.join(process.cwd(), ".agents", "pm");
                     const { cutoffMs, label } = resolveWindow(since, days);
-                    // Certify all statuses, custom item directories, unique IDs and a full
-                    // unbounded strict read before constructing or posting any payload.
+                    // Certify all statuses, the item types of all packages, unique IDs and a
+                    // full unbounded strict read before constructing or posting any payload.
                     // Disable nested extension hooks: this is an observational read.
-                    const { items } = await listAllComplete({}, { pmRoot, noExtensions: true });
+                    const { items } = await readCompleteItems(pmRoot);
                     const summary = aggregateDigest(items, cutoffMs, label, resolveRuntimeStatusRegistry((await readSettings(pmRoot)).schema));
                     const payload = { ...buildDigestPayload(summary, format, channel), ...(threadTs ? { thread_ts: threadTs } : {}) };
                     if (dryRun) {

@@ -1,0 +1,26 @@
+id: pm-slack-package-types
+title: The digest leaves out items of package types
+description: "pm slack digest read the project with a client that loads no packages. pm then does not know the item types that other packages registered, leaves their items out and still certifies the list as complete (unbraind/pm-cli#1933). The digest counted 300 of 303 items."
+type: Issue
+status: closed
+priority: 1
+tags: []
+created_at: "2026-12-29T04:40:21.961Z"
+updated_at: "2026-12-29T04:40:30.331Z"
+closed_at: "2026-12-29T04:40:29.242Z"
+completed_at: "2026-12-29T04:40:29.242Z"
+author: claude-orchestrator
+estimated_minutes: 45
+acceptance_criteria: The digest counts and names every item; the read starts no hook of another package; outside a running pm nothing changes
+repro_steps: "Install a package with an item type, create such an item, run pm slack digest --dry-run"
+resolution: "The digest reads in a scope of its own with the item types of all installed packages, without their hooks. The message queue knew the types already."
+expected_result: The item is in the digest
+actual_result: The new test runs the digest in a real pm process with a second package and fails with the earlier source. The digest tests pass.
+files[3]{path,scope}:
+  index.ts,project
+  package-types.ts,project
+  test/package-types.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/package-types.test.ts,project,claude-orchestrator,"2026-12-29T04:40:27.520Z",local_mutation,fix/package-types
+close_reason: "The digest leaves out items of package types: repaired"
+body: ""

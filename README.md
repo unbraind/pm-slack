@@ -157,13 +157,13 @@ database backend. No Slack command requires a git repository.
 ## Installation
 
 ```bash
-pm install github.com/unbraind/pm-slack --global
+pm package install github.com/unbraind/pm-slack --global
 ```
 
 Or install per-project:
 
 ```bash
-pm install github.com/unbraind/pm-slack --project
+pm package install github.com/unbraind/pm-slack --project
 ```
 
 ---
