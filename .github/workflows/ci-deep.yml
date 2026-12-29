@@ -84,6 +84,9 @@ jobs:
 
       - name: Full Bun release gate
         env:
+          # The npm gate runs the same tests on the same Node at full depth, so the long random
+          # series need no second run.
+          PM_TEST_DEPTH: quick
           GH_TOKEN: ${{ github.token }}
         run: bun run release:check
 
