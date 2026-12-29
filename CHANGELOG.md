@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Install the pinned release npm into a job-local prefix ([pm-slack-i7ug](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-i7ug.toon)) (recorded late, declared release v2026.11.18)
+
+### Other
+
+- Adopt pm-cli 2026.11.24 host-aligned SDK behaviour ([pm-slack-sdk-1122](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-sdk-1122.toon)) (recorded late, declared release v2026.11.24)
+- Adopt the released reusable Daily Release caller ([pm-slack-release-caller-rollout](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/tasks/pm-slack-release-caller-rollout.toon)) (recorded late, declared release v2026.11.17)
+- Delegate pending changelog drift checks to pm-changelog ([pm-slack-0sir](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-0sir.toon)) (recorded late, declared release v2026.11.28)
+- Keep published dependency updates in the generated changelog ([pm-slack-wddv](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-wddv.toon)) (recorded late, declared release v2026.11.24)
+- Use the unbrained commit identity ([pm-slack-identity-unbrained](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-identity-unbrained.toon)) (recorded late, declared release v2026.11.20)
+
 ## 2026.12.29 - 2026-12-29
 
 ### Fixed
