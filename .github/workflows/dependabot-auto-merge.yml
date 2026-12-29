@@ -28,7 +28,7 @@ jobs:
             def rest(sign; line): changed | map(select(startswith(sign)) | capture(line) | [.p, .r, (.v | test("^[0-9a-f]{40}$|@sha256:"))]);
             def only(line): (changed | all(test(line) and (test("^[-+]\\s*(\"(version|node|npm|bun|pnpm|yarn|pm)\":|(rust-)?version )") | not))) and rest("-"; line) == rest("+"; line);
             def image(key): "^.(?<p>\\s*" + key + "\\S+?)(?<v>(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?(@sha256:[0-9a-f]{64})?)(?<r>[\"\u0027]?(\\s.*)?)$";
-            def bump: .filename as $f | if .previous_filename then false
+            def bump: .filename as $f | if .previous_filename or .status == "removed" then false
               elif $f | test("^(.*/)?(package-lock\\.json|npm-shrinkwrap\\.json|bun\\.lockb?|Cargo\\.lock)$|^CHANGELOG\\.md$|^selfhost\\.bundle$|^\\.agents/pm/.*\\.(toon|jsonl)$|^\\.agents/pm/merge-receipts/[^/]+\\.json$") then true
               elif $f | test("(^|/)package\\.json$") then only("^.(?<p>\\s*\"[^\"]+\": \"([~^<>=]*|github:[^\" #]+#))(?<v>[0-9][^\" ]*|[0-9a-f]{40})(?<r>\",?\\s*)$")
               elif $f | test("(^|/)Cargo\\.toml$") then only("^.(?<p>\\s*[A-Za-z0-9_-]+ = (\\{ ?version = )?\"[~^<>=]*)(?<v>[0-9][^\"]*)(?<r>\".*)$")

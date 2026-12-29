@@ -35,5 +35,5 @@ test("release check runs both canonical quality launchers before building", () =
   const scripts = packageJson.scripts as Record<string, string>;
   assert.equal(scripts.lint, "node scripts/lint.ts");
   assert.equal(scripts.duplication, "node scripts/duplication-gate.ts");
-  assert.match(scripts["release:check"], /^npm run typecheck && npm run lint && npm run duplication && npm run build\b/);
+  assert.match(scripts["release:check"], /^pm health --strict-exit --require-merge-drivers && npm run typecheck && npm run lint && npm run duplication && npm run build\b/);
 });
