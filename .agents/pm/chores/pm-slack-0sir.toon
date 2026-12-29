@@ -2,12 +2,18 @@ id: pm-slack-0sir
 title: Delegate pending changelog drift checks to pm-changelog
 description: "Adopt pm-changelog 2026.11.27 and preserve project changelog behavior while delegating check status. Test pending-only drift, strict checks and versioned drift without writing the artifact."
 type: Chore
-status: open
+status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-changelog#385"
 created_at: "2026-11-28T02:12:05.430Z"
-updated_at: "2026-11-28T02:20:11.256Z"
+updated_at: "2026-12-29T14:23:57.320Z"
+closed_at: "2026-12-29T14:23:57.304Z"
+completed_at: "2026-11-28T03:20:11.000Z"
 author: codex-agent
+release: v2026.11.28
+resolution: "The changelog wrapper delegated drift checking and tested read-only pending acceptance, strict checks and versioned drift refusal."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: test/release-changelog-contract.test.ts:68; scripts/pm-changelog.ts:13; package.json:70"
 comments[3]{created_at,author,text}:
   "2026-11-28T02:12:28.420Z",codex-agent,Verified the release wrapper forces stdout and decides by comparing the entire file. Keep its full-release argument guard and use the published CLI for generation and check results.
   "2026-11-28T02:20:01.919Z",codex-agent,"Behavioral revert kept the new dependency and tests but restored the original wrapper. The pending-only default check returned 1 where the test required 0. After restoration the linked wrapper suite passed all 17 tests, including read-only pending acceptance, strict pending rejection and versioned drift rejection."
@@ -24,5 +30,6 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=2 test/release-changelog-contract.test.ts test/compatibility-floor.test.ts test/release-workflow.test.ts,project,codex-agent,"2026-11-28T02:14:11.323Z",local_mutation,fix/changelog-wrapper-pending-check
 docs[1]{path,scope}:
   "https://github.com/unbraind/pm-changelog/issues/385",project
+close_reason: "The changelog wrapper delegated drift checking and tested read-only pending acceptance, strict checks and versioned drift refusal."
 github_url: "https://github.com/unbraind/pm-changelog/issues/385"
 body: ""
