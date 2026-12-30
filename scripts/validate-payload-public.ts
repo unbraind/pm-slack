@@ -46,10 +46,10 @@ try {
       validateSlackWirePayload(result.payload);
       const replay = await compileSlackItem(client, item.id, link);
       assert.deepEqual(replay, result);
-      compiled++; totalBytes += result.bytes; maxBytes = Math.max(maxBytes, result.bytes); maxBlocks = Math.max(maxBlocks, result.payload.blocks?.length ?? 0);
+      compiled++; totalBytes += result.bytes; maxBytes = Math.max(maxBytes, result.bytes); maxBlocks = Math.max(maxBlocks, result.payload.blocks!.length);
       losses += result.losses.length; clipped += result.losses.filter((r) => r.start > 0).length; omitted += result.losses.filter((r) => r.start === 0).length;
     } catch (error) {
-      if (!(error instanceof SlackCompilationError)) throw error;
+      assert.ok(error instanceof SlackCompilationError, error as Error);
       assert.equal(error.code, "protected_overflow"); refused++;
     }
   }

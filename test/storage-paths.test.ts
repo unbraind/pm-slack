@@ -6,6 +6,7 @@ import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { create, init } from "@unbrained/pm-cli/sdk";
 import { tokenize } from "pm-ops/docstrings";
 import { syncBuiltinESMExports } from "node:module";
 import { chmodOwnedEntry, ownedEntry, ownedOutboxFile } from "../storage-paths.ts";
@@ -188,5 +189,29 @@ test("no command, archive probe or cleanup reintroduces pathname chmod or recurs
       assert.ok(!(/^['"]chmod(?:Sync)?['"]$/.test(token.text) && next === "]" && tokens[i + 2]?.text === "("), `${file}: computed pathname chmod`);
       if (/exec|spawn/.test(token.text) && next === "(") assert.ok(!/(^|\s|\/)chmod(?:\s|$)/.test(tokens[i + 2]!.text.slice(1, -1)), `${file}: shell chmod`);
     });
+  }
+});
+
+test("the public archive probe reads the default ref and puts the environment back", { skip: process.platform === "win32" }, async (t) => {
+  const outer = mkdtempSync(join(tmpdir(), "slack-archive-probe-")); t.after(() => removeScratchTree(outer));
+  const repository = join(outer, "repository"); mkdirSync(repository);
+  const client = { pmRoot: join(repository, ".agents", "pm"), cwd: repository, noExtensions: true };
+  await init("probe", { defaults: true, agentGuidance: "skip" }, client);
+  await create({ title: "Synthetic item", priority: 1 }, client);
+  // The body is shortened with a receipt, and an assignee that does not fit is refused.
+  await create({ title: "Long body", priority: 1, body: "x".repeat(5000) }, client);
+  await create({ title: "Long assignee", priority: 1, assignee: "a".repeat(2500) }, client);
+  /** Run one Git command in the fixture. */
+  const git = (...args: string[]) => execFileSync("git", ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args]);
+  git("init", "--quiet"); git("add", ".agents"); git("commit", "--quiet", "-m", "Synthetic archive"); git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const script = resolve(import.meta.dirname, "../scripts/validate-payload-public.ts");
+  const { PATH: searchPath, GIT_CEILING_DIRECTORIES: _ceiling, ...rest } = process.env;
+  // Without PATH the system finds git and tar in its default folders.
+  for (const env of [{ ...rest, PATH: searchPath }, { ...rest, GIT_CEILING_DIRECTORIES: outer }]) {
+    const result = spawnSync(process.execPath, [script, repository], { encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout) as Record<string, unknown>;
+    const { items, compiled, refused, losses, clipped, omitted, maxBlocks, posts } = report;
+    assert.deepEqual({ items, compiled, refused, losses, clipped, omitted, maxBlocks, posts }, { items: 3, compiled: 2, refused: 1, losses: 1, clipped: 1, omitted: 0, maxBlocks: 4, posts: 0 });
   }
 });

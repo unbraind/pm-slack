@@ -50,6 +50,15 @@ async function createHistoryFixture(client: { pmRoot: string; cwd: string; noExt
   return { created, historyPath, original, before };
 }
 
+/** Drain through the registered command and require the refusal for unavailable history. */
+async function refusedDrain(t: TestContext, pmRoot: string) {
+  const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
+  t.after(() => ext.deactivate());
+  const response = await drainCommand(ext, pmRoot);
+  assertDrainRefusal(response, "history_unavailable");
+  return response;
+}
+
 /** Append a round trip, preserving the original state but testing intermediate history. */
 async function insertHistoryRoundTrip(pmRoot: string, id: string, timestamp: string, before: ItemDocument, historical: ItemDocument) {
   const forward = createHistoryEntry({ nowIso: timestamp, author: "fixture-agent", op: "update", before, after: historical });
@@ -201,10 +210,7 @@ test("authoritative item mismatch refuses cached history with a typed CLI failur
   await listMutationEvents({ pmRoot, full: true });
   const itemPath = join(pmRoot, "tasks", `${created.item.id}.toon`);
   writeFileSync(itemPath, readFileSync(itemPath, "utf8").replace("Authoritative alpha", "Authoritative omega"));
-  const ext = await createExtensionTestHarness(extension, { name: "pm-slack", capabilities: ["commands", "hooks", "schema", "preflight", "renderers"] });
-  t.after(() => ext.deactivate());
-  const response = await drainCommand(ext, pmRoot);
-  assertDrainRefusal(response, "history_unavailable");
+  const response = await refusedDrain(t, pmRoot);
   assertRecoveryTotals((response.result as { recovered: OutboxRecoveryReport }).recovered, { inspected: 0, queued: 0, failed: 1 });
   assert.equal(box.status().rows.length, 0);
 });
@@ -362,4 +368,20 @@ test("invalid historical values cannot partially publish an item or stop its hea
     assert.deepEqual(recovered.failures, [{ item: bad.item.id, code: "history_unavailable", reason: "historical_snapshot_invalid" }]);
     assert.deepEqual(box.status().rows.map((row) => row.item), [good.item.id]);
   });
+});
+
+test("an unreadable history directory is one recovery failure, and the drain still reports", async (t) => {
+  const { pmRoot, box } = await fixture(t);
+  rmSync(join(pmRoot, "history"), { recursive: true, force: true });
+  writeFileSync(join(pmRoot, "history"), "not a directory");
+  await assert.rejects(() => captureSlackOutbox(pmRoot, box), { code: "history_unavailable", reason: "inventory_unavailable" });
+  const response = await refusedDrain(t, pmRoot);
+  assert.deepEqual((response.result as { recovered: OutboxRecoveryReport }).recovered, { inspected: 0, queued: 0, failed: 1 });
+});
+
+test("an unexpected error during the recovery is reported as unavailable history", async (t) => {
+  const { pmRoot, box } = await fixture(t);
+  // With this code the drain goes on with the receipts that are queued already.
+  const ids = Object.defineProperty(["feed-1"], Symbol.iterator, { value() { throw new TypeError("unexpected"); } });
+  await assert.rejects(() => captureSlackOutbox(pmRoot, box, ids), { code: "history_unavailable", message: /Restore readable, verified lifecycle history/ });
 });
