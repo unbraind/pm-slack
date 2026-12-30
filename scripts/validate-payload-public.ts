@@ -13,7 +13,6 @@ const source = process.argv[2] ?? ".";
 const ref = process.argv[3] ?? "origin/main";
 const directory = mkdtempSync(join(tmpdir(), "slack-public-payload-"));
 const pmRoot = join(directory, ".agents", "pm");
-const previousPath = process.env.PATH, previousCeiling = process.env.GIT_CEILING_DIRECTORIES;
 
 /** Enumerate only the disposable snapshot, recording exact file bytes and permission bits. */
 function snapshot(path: string): string[] {
@@ -56,7 +55,5 @@ try {
   assert.deepEqual(snapshot(directory), before, "all copied tracker bytes and permissions must remain unchanged");
   console.log(JSON.stringify({ revision, items: corpus.items.length, compiled, refused, losses, clipped, omitted, totalBytes, maxBytes, maxBlocks, trackerFiles: before.length, replays: compiled, posts: 0, mutations: 0, gitAvailable: false }, null, 2));
 } finally {
-  if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
-  if (previousCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = previousCeiling;
   removeScratchTree(directory);
 }
