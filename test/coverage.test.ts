@@ -1982,3 +1982,34 @@ test("primaryEvent: first selected event in ALL_EVENTS priority order, create wh
   assert.equal(primaryEvent(new Set<never>()), "create");
   assert.equal(primaryEvent(parseEvents("nonsense")), "create");
 });
+
+test("a refused webhook names its source and never shows the address", () => {
+  const secret = "hooks.slack.com/services/T000/B000/synthetic-secret";
+  const previous = process.env.PM_SLACK_WEBHOOK;
+  /** Return the message of the refusal for one flag and environment value. */
+  const refusal = (flag: string | undefined, environment: string | undefined): string => {
+    if (environment === undefined) delete process.env.PM_SLACK_WEBHOOK; else process.env.PM_SLACK_WEBHOOK = environment;
+    try {
+      assertWebhookConfigured(flag, "slack notify");
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return "accepted";
+  };
+  try {
+    for (const [value, reason] of [[secret, /is not a valid URL/], [`ftp://${secret}`, /must be an http\(s\) URL \(got protocol "ftp:"/]] as const) {
+      for (const [message, source] of [[refusal(value, undefined), /from --webhook\)/], [refusal(undefined, value), /from PM_SLACK_WEBHOOK\)/]] as const) {
+        assert.match(message, reason);
+        assert.match(message, source);
+        assert.doesNotMatch(message, /synthetic-secret|T000/);
+      }
+    }
+  } finally {
+    if (previous === undefined) delete process.env.PM_SLACK_WEBHOOK; else process.env.PM_SLACK_WEBHOOK = previous;
+  }
+});
+
+test("a cancel message uses closedReason, and a transition without a status names the event", () => {
+  assert.match(buildTextMessage({ id: "1", title: "T", closedReason: " No longer needed " } as never, "cancel"), /Reason: No longer needed$/m);
+  assert.match(buildTextMessage({ id: "1", title: "T" }, "start"), /^Status: \S+/m);
+});

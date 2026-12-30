@@ -10,6 +10,7 @@
  */
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
@@ -178,4 +179,11 @@ test("docstring gate main writes a success line to stdout and exits 0", () => {
   // to stderr while exiting 0 trains readers to ignore the stream that carries
   // the gate's only failure output.
   assert.equal(stderr, "", "a passing gate must write nothing to stderr");
+});
+
+test("the docstring gate runs as a command", () => {
+  const root = resolve(import.meta.dirname, "..");
+  const result = spawnSync(process.execPath, [join(root, "scripts", "docstring-gate.ts")], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^docstring-gate: \d+ file\(s\), \d+ declaration\(s\) documented\.\n$/);
 });

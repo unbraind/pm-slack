@@ -639,7 +639,8 @@ function assertWebhookConfigured(webhookFlag: string | undefined, commandLabel: 
     } catch {
       throw new CommandError(
         `Slack webhook for \`${commandLabel}\` is not a valid URL ` +
-          `(${source === "flag" ? "--webhook" : "PM_SLACK_WEBHOOK"}="${webhookUrl}"). ` +
+          // The address is the credential, so the message names only where it comes from.
+          `(from ${source === "flag" ? "--webhook" : "PM_SLACK_WEBHOOK"}). ` +
           "Expected an https URL, e.g. https://hooks.slack.com/services/...",
         EXIT_CODE.USAGE
       );

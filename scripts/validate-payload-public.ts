@@ -13,7 +13,6 @@ const source = process.argv[2] ?? ".";
 const ref = process.argv[3] ?? "origin/main";
 const directory = mkdtempSync(join(tmpdir(), "slack-public-payload-"));
 const pmRoot = join(directory, ".agents", "pm");
-const previousPath = process.env.PATH, previousCeiling = process.env.GIT_CEILING_DIRECTORIES;
 
 /** Enumerate only the disposable snapshot, recording exact file bytes and permission bits. */
 function snapshot(path: string): string[] {
@@ -46,17 +45,15 @@ try {
       validateSlackWirePayload(result.payload);
       const replay = await compileSlackItem(client, item.id, link);
       assert.deepEqual(replay, result);
-      compiled++; totalBytes += result.bytes; maxBytes = Math.max(maxBytes, result.bytes); maxBlocks = Math.max(maxBlocks, result.payload.blocks?.length ?? 0);
+      compiled++; totalBytes += result.bytes; maxBytes = Math.max(maxBytes, result.bytes); maxBlocks = Math.max(maxBlocks, result.payload.blocks!.length);
       losses += result.losses.length; clipped += result.losses.filter((r) => r.start > 0).length; omitted += result.losses.filter((r) => r.start === 0).length;
     } catch (error) {
-      if (!(error instanceof SlackCompilationError)) throw error;
+      assert.ok(error instanceof SlackCompilationError, error as Error);
       assert.equal(error.code, "protected_overflow"); refused++;
     }
   }
   assert.deepEqual(snapshot(directory), before, "all copied tracker bytes and permissions must remain unchanged");
   console.log(JSON.stringify({ revision, items: corpus.items.length, compiled, refused, losses, clipped, omitted, totalBytes, maxBytes, maxBlocks, trackerFiles: before.length, replays: compiled, posts: 0, mutations: 0, gitAvailable: false }, null, 2));
 } finally {
-  if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
-  if (previousCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = previousCeiling;
   removeScratchTree(directory);
 }

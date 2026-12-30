@@ -1,0 +1,25 @@
+id: pm-slack-hidden-coverage-gaps
+title: Test the spots that merged coverage reported as covered
+description: Node hides branches when it merges the coverage of child processes. The raw files show 13 spots in pm-slack that no test process ran.
+type: Task
+status: closed
+priority: 2
+tags: []
+created_at: "2026-12-30T11:59:52.020Z"
+updated_at: "2026-12-30T12:04:39.772Z"
+closed_at: "2026-12-30T12:04:37.952Z"
+completed_at: "2026-12-30T12:04:37.952Z"
+author: claude-orchestrator
+acceptance_criteria: The raw coverage files of the gate name no code that no process ran
+resolution: Tests for the 13 spots; two unreachable branches in a check script were replaced by assertions
+expected_result: No code that no process ran
+actual_result: "A full gate run left four spots in one script, which a second run of its tests shows as covered; 1314 tests pass"
+files[6]{path,scope}:
+  scripts/validate-payload-public.ts,project
+  test/coverage.test.ts,project
+  test/docstring-gate.test.ts,project
+  test/prepare-merge-driver.test.ts,project
+  test/sdk-recovery.test.ts,project
+  test/storage-paths.test.ts,project
+close_reason: Measured on the raw coverage files
+body: ""

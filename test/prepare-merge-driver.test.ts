@@ -151,3 +151,13 @@ test("an inconclusive lookup preserves the original installer resolution failure
   assert.match(result.stderr, /MODULE_NOT_FOUND/);
   assert.doesNotMatch(result.stderr, /ENOTDIR|skipping merge-driver install/);
 });
+
+test("the launcher installs nothing while npm packs or publishes", { skip: process.platform === "win32" }, () => {
+  for (const command of ["pack", "publish"]) {
+    const directory = checkout(`artifact-${command}`, "pinned");
+    const result = spawnSync(process.execPath, [launcher], { cwd: directory, encoding: "utf8", env: { ...process.env, PATH: hostPath, npm_command: command } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, new RegExp(`npm ${command}: skipping merge-driver install`));
+    assert.deepEqual(registeredDrivers(directory), []);
+  }
+});

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An invalid webhook address is printed in full ([pm-slack-webhook-in-error](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-webhook-in-error.toon))
+
+### Other
+
+- Test the spots that merged coverage reported as covered ([pm-slack-hidden-coverage-gaps](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/tasks/pm-slack-hidden-coverage-gaps.toon))
+
+### Dependencies
+
+- Bump minimatch from 11.0.12 to 11.0.31 ([#305](https://github.com/unbraind/pm-slack/pull/305))
+
 ## 2026.12.30 - 2026-12-30
 
 ### Fixed
