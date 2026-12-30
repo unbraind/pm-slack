@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026.12.30 - 2026-12-30
 
 ### Fixed
 
@@ -14,6 +14,10 @@
 - Delegate pending changelog drift checks to pm-changelog ([pm-slack-0sir](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-0sir.toon)) (recorded late, declared release v2026.11.28)
 - Keep published dependency updates in the generated changelog ([pm-slack-wddv](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-wddv.toon)) (recorded late, declared release v2026.11.24)
 - Use the unbrained commit identity ([pm-slack-identity-unbrained](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/chores/pm-slack-identity-unbrained.toon)) (recorded late, declared release v2026.11.20)
+
+### Dependencies
+
+- Bump the pm-toolchain group with 3 updates ([#303](https://github.com/unbraind/pm-slack/pull/303))
 
 ## 2026.12.29 - 2026-12-29
 
