@@ -12,7 +12,7 @@
  * Env vars:
  *   PM_SLACK_WEBHOOK      (required) Slack incoming webhook URL
  *   PM_SLACK_CHANNEL      (optional) Override channel, e.g. #pm-alerts
- *   PM_SLACK_MIN_PRIORITY (optional) Minimum priority to notify (1=critical … 4=low), default 1 (critical only; set 4 for all)
+ *   PM_SLACK_MIN_PRIORITY (optional) Least urgent priority to notify, 1 to 4 (0=critical, 1=high … 4=minimal), default 1 (critical and high; set 4 for all)
  *   PM_SLACK_EVENTS       (optional) Comma-separated subset of hook events:
  *                                    create,close,block,cancel,open,start,unblock,reopen (default: all).
  *                                    Status-name aliases (e.g. "canceled","in_progress") are accepted.
@@ -52,7 +52,7 @@ declare class CommandError extends Error {
     exitCode: number;
     constructor(message: string, exitCode?: number);
 }
-type Priority = 1 | 2 | 3 | 4;
+type Priority = 0 | 1 | 2 | 3 | 4;
 /**
  * Extract a human-readable message from a thrown value.
  *

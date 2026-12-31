@@ -945,7 +945,7 @@ test("buildCustomMessage: replaces all supported placeholders", () => {
   assert.ok(result.includes("pm-1"), "id replaced");
   assert.ok(result.includes("closed"), "event verb replaced");
   assert.ok(result.includes("Bug"), "type replaced");
-  assert.ok(result.includes("critical"), "priority label replaced");
+  assert.ok(result.includes("priority: high"), "priority label replaced");
   assert.ok(result.includes("resolved"), "status replaced");
   assert.ok(result.includes("alice"), "author replaced");
   assert.ok(result.includes("bob"), "assignee replaced");

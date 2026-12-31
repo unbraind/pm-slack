@@ -1,0 +1,24 @@
+id: pm-slack-priority-names
+title: Slack messages call a critical item unknown and a high item critical
+description: "pm names its priorities 0 critical, 1 high, 2 medium, 3 low, 4 minimal. pm-slack named 1 critical, 2 high, 3 medium, 4 low and had no name for 0. Every message with a priority was one step too urgent, and the most urgent items said unknown. Found while the README was rewritten."
+type: Issue
+status: closed
+priority: 1
+tags[1]: first-use
+created_at: "2026-12-31T16:00:21.785Z"
+updated_at: "2026-12-31T16:01:03.801Z"
+closed_at: "2026-12-31T16:01:03.780Z"
+completed_at: "2026-12-31T16:01:03.780Z"
+author: claude-orchestrator
+acceptance_criteria: A message names each priority as pm does. The filter keeps its numbers and its default.
+resolution: "PRIORITY_LABELS from 0 to 4; README, header comment and the coalescing guide name the same scale. The filter still takes 1 to 4 and its default lets 0 and 1 through."
+expected_result: A critical item is called critical in Slack.
+actual_result: The new test asks resolvePriority of pm for each name and finds the same name in the message; 189 tests of messages and configuration pass.
+files[5]{path,scope}:
+  docs/coalescing-example.md,project
+  index.ts,project
+  README.md,project
+  test/coverage.test.ts,project
+  test/features.test.ts,project
+close_reason: Messages use the names of pm for all five priorities.
+body: ""

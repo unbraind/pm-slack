@@ -1,8 +1,8 @@
 # Attention-budgeted delivery
 
 Enable the durable outbox once with your existing webhook configuration. Set
-`PM_SLACK_MIN_PRIORITY=4` to include routine events; the default remains critical
-only. Set `PM_SLACK_COALESCE=1` in the environment of every lifecycle writer to
+`PM_SLACK_MIN_PRIORITY=4` to include routine events; the default remains
+critical and high (0 and 1). Set `PM_SLACK_COALESCE=1` in the environment of every lifecycle writer to
 queue routine events while immediately attempting blockers and priority-0/1 events.
 
 ```sh

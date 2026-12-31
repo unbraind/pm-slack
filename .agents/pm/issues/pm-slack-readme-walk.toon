@@ -1,0 +1,20 @@
+id: pm-slack-readme-walk
+title: Make the pm-slack README runnable from a fresh project
+description: "The README started with the outbox and installed from GitHub at line 157. 13 of its commands failed for a new user, most of them because they need a webhook or a receipt."
+type: Issue
+status: closed
+priority: 1
+tags[1]: first-use
+created_at: "2026-12-31T16:00:25.647Z"
+updated_at: "2026-12-31T16:01:04.685Z"
+closed_at: "2026-12-31T16:01:04.665Z"
+completed_at: "2026-12-31T16:01:04.665Z"
+author: claude-orchestrator
+acceptance_criteria: Every shell block of the README runs in a fresh project without a webhook; the walk reports no failure.
+resolution: "Installation first, then messages without Slack; commands that need a webhook, a receipt or a checkout are text; the old preview section with a pinned version is gone."
+expected_result: A new user sees a message in the terminal before setting up Slack.
+actual_result: "Walk with the packed build and without an author in the shell: 0 failures, last block 6."
+files[1]{path,scope}:
+  README.md,project
+close_reason: Every shell block of the README runs in a fresh demo project; the walk went from 13 failures to none.
+body: ""
