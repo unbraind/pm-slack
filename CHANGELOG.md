@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026.12.31 - 2026-12-31
 
 ### Fixed
 
@@ -12,7 +12,7 @@
 
 ### Dependencies
 
-- Bump the pm-toolchain group with 3 updates
+- Bump the pm-toolchain group with 3 updates ([#307](https://github.com/unbraind/pm-slack/pull/307))
 - Bump minimatch from 11.0.12 to 11.0.31 ([#305](https://github.com/unbraind/pm-slack/pull/305))
 
 ## 2026.12.30 - 2026-12-30
