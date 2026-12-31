@@ -265,10 +265,12 @@ Build and **print** a sample notification in the chosen format **without
 posting** — fully offline, no webhook required. Great for previewing formatting.
 
 ```bash
-pm slack test --format blockkit          # rich preview
-pm slack test --format text --on close   # plain-text preview of a close event
-pm slack test --on block --json          # machine-readable payload (with global --json)
+pm slack test --format blockkit
+pm slack test --format text --on close
+pm slack test --on block --json
 ```
+
+Use the global `--json` flag for a machine-readable payload.
 
 Flags: `--format blockkit|text`, `--on create|close|block`, `--title`,
 `--channel`, `--json`.
