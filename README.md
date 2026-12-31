@@ -6,10 +6,11 @@ pm-slack posts a message to a Slack channel when somebody creates, starts, block
 ## Installation
 
 You need pm. Open a new terminal in a folder outside any pm project and any Git repository, and use it for every shell
-block. The demo works as `agent-a`, so the first line drops your own pm settings in this terminal only.
+block. The demo works as `agent-a`, so the first line drops your own pm and Slack settings in this
+terminal only.
 
 ```bash
-unset PM_PATH PM_AUTHOR
+unset PM_PATH PM_AUTHOR PM_SLACK_WEBHOOK PM_SLACK_ROUTES
 mkdir pm-slack-demo && cd pm-slack-demo &&
   pm init demo --author agent-a --defaults --agent-guidance skip &&
   pm package install npm:pm-slack --project
