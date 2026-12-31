@@ -12,7 +12,7 @@
  * Env vars:
  *   PM_SLACK_WEBHOOK      (required) Slack incoming webhook URL
  *   PM_SLACK_CHANNEL      (optional) Override channel, e.g. #pm-alerts
- *   PM_SLACK_MIN_PRIORITY (optional) Minimum priority to notify (1=critical … 4=low), default 1 (critical only; set 4 for all)
+ *   PM_SLACK_MIN_PRIORITY (optional) Least urgent priority to notify, 1 to 4 (0=critical, 1=high … 4=minimal), default 1 (critical and high; set 4 for all)
  *   PM_SLACK_EVENTS       (optional) Comma-separated subset of hook events:
  *                                    create,close,block,cancel,open,start,unblock,reopen (default: all).
  *                                    Status-name aliases (e.g. "canceled","in_progress") are accepted.
@@ -605,17 +605,19 @@ function loadConfig() {
 // ---------------------------------------------------------------------------
 // Priority helpers
 // ---------------------------------------------------------------------------
+/** The names that pm uses for its priorities. */
 const PRIORITY_LABELS = {
-    1: "critical",
-    2: "high",
-    3: "medium",
-    4: "low",
+    0: "critical",
+    1: "high",
+    2: "medium",
+    3: "low",
+    4: "minimal",
 };
 function priorityLabel(p) {
     return p !== undefined ? PRIORITY_LABELS[p] ?? "unknown" : "unknown";
 }
 function meetsMinPriority(item, minPriority) {
-    // Lower number = higher priority; 1 = critical
+    // Lower number = higher priority; 0 = critical
     if (item.priority === undefined)
         return true; // unknown priority always passes
     return item.priority <= minPriority;

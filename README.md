@@ -1,17 +1,330 @@
 # pm-slack
 
-Slack notifications for [pm-cli](https://github.com/unbraind/pm-cli) item lifecycle events.
+pm-slack posts a message to a Slack channel when somebody creates, starts, blocks, closes or reopens a
+[pm](https://github.com/unbraind/pm-cli) item. You choose the events, the priorities and the channels.
 
-Fires after `create`, `close`, `block`, `cancel`, `open`, `start`, `unblock`, and `reopen` lifecycle transitions and posts a formatted message to a Slack incoming webhook. Optionally maps assignees to Slack `@mentions` and adds Block Kit action buttons linking to the item / GitHub URL.
+## Installation
 
-Slack posts retry transient delivery failures (`429`, `5xx`, timeout, socket/DNS hiccups) with exponential backoff and honor Slack's `Retry-After` header, so temporary webhook throttling does not immediately drop project context.
+You need pm. Open a new terminal in a folder outside any pm project and any Git repository, and use it for every shell
+block. The demo works as `agent-a`, so the first line drops your own pm settings in this terminal only.
+
+```bash
+unset PM_PATH PM_AUTHOR
+mkdir pm-slack-demo && cd pm-slack-demo &&
+  pm init demo --author agent-a --defaults --agent-guidance skip &&
+  pm package install npm:pm-slack --project
+```
+
+To repeat the guide, delete the `pm-slack-demo` folder it made, open a new terminal and start again with this block.
+In a project of your own, run only the last command. With `--global` in place of `--project`, the package works in all
+your projects.
+
+## See the messages without Slack
+
+These commands print a message and send nothing. They need no webhook.
+
+```bash
+pm slack test --on close --format text
+pm slack notify --text 'Release shipped :rocket:' --dry-run
+pm create Task "Check the release" --priority high
+pm slack digest --days 7 --format text --dry-run
+```
+
+`pm create` says that `PM_SLACK_WEBHOOK` is not set. That is expected until you finish the setup below.
+
+## Setup
+
+### 1. Create a Slack Incoming Webhook
+
+1. Go to [api.slack.com/apps](https://api.slack.com/apps) and create a new app (or use an existing one).
+2. Under **Features → Incoming Webhooks**, activate incoming webhooks.
+3. Click **Add New Webhook to Workspace** and choose a channel.
+4. Copy the webhook URL into your shell environment.
+
+### 2. Set environment variables
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `PM_SLACK_WEBHOOK` | Usually | — | Slack incoming webhook URL (optional if every routing rule carries its own `webhook`) |
+| `PM_SLACK_CHANNEL` | No | — | Default channel hint appended to messages (e.g. `#pm-alerts`) |
+| `PM_SLACK_MIN_PRIORITY` | No | `1` | Least urgent priority to notify, from `1` to `4`: with `1`, critical (0) and high (1) items; with `4`, all items |
+| `PM_SLACK_EVENTS` | No | all events | Comma-separated list of events to notify on. Status-name aliases (`canceled`, `in_progress`, …) accepted |
+| `PM_SLACK_FORMAT` | No | `blockkit` | Default message format: `blockkit` (rich) or `text` (plain mrkdwn) |
+| `PM_SLACK_ROUTES` | No | — | JSON array of routing rules (see [Routing](#routing-by-event-type-or-status)) |
+| `PM_SLACK_ASSIGNEE_MAP` | No | — | Comma list of `name=slackId` pairs mapping assignees to Slack `@mentions`, e.g. `alice=U123,bob=U456` |
+| `PM_SLACK_MENTION_MAP` | No | — | Same format as `PM_SLACK_ASSIGNEE_MAP`; overlays it (same-name entries here win). Accepts `name=@handle` and `name=Uxxxx` forms |
+| `PM_SLACK_MENTION_ASSIGNEE` | No | auto | Set `0`/`false` to disable assignee mentions even when a map is set (auto-enabled when a mention map is non-empty) |
+
+Export them in your shell profile or `.env`:
+
+```text
+export PM_SLACK_WEBHOOK="<slack-webhook-url>"
+export PM_SLACK_CHANNEL="#pm-alerts"
+export PM_SLACK_MIN_PRIORITY=2   # critical, high and medium
+export PM_SLACK_EVENTS="create,close"  # skip block notifications
+export PM_SLACK_FORMAT="text"          # plain text instead of Block Kit
+```
+
+---
+
+## Event Types
+
+| Event | Trigger commands | Notes |
+|---|---|---|
+| `create` | `pm add`, `pm create`, `pm new` | Fires when a new item is created |
+| `close` | `pm close`, `pm done`, `pm complete` | Fires when an item is closed/resolved |
+| `block` | `pm update --status blocked` | Fires when an item's status changes to blocked |
+| `cancel` | `pm update --status canceled` | Fires when an item is canceled (reason read from `close_reason`) |
+| `open` | `pm update --status open` (e.g. `draft → open`) | Fires when an item is published/opened |
+| `start` | `pm claim`, `pm start-task`, `pm update --status in_progress` | Fires when work begins on an item |
+| `unblock` | `pm update --status open` from a `blocked` state | Distinguished when the result carries the prior status |
+| `reopen` | `pm update --status open` from a `closed`/`canceled` state | Distinguished when the result carries the prior status |
+
+`unblock` / `reopen` are refinements of an `open` transition: when pm's hook
+result exposes the previous status, the more specific event is used; otherwise
+the transition surfaces as `open`. Status-name aliases (`canceled`,
+`in_progress`, `reopened`, …) are accepted anywhere an event name is.
+
+---
+
+## Message Format
+
+### Item created
+
+```
+*[Feature]* Auth system created 🆕
+Priority: high • Type: Feature • By: alice
+```
+
+### Item closed
+
+```
+*[Issue]* Login redirect bug closed ✅
+Reason: Fixed in commit abc123
+```
+
+### Item blocked
+
+```
+*[Epic]* Dashboard redesign is blocked 🚫
+Reason: Waiting on design approval
+```
+
+When `PM_SLACK_CHANNEL` is set, a channel hint is appended to every message:
+
+```
+*[Feature]* Auth system created 🆕
+Priority: high • Type: Feature • By: alice
+_Channel: #pm-alerts_
+```
+
+---
+
+## Filtering
+
+### By priority
+
+Notify for critical, high and medium items:
+
+```text
+PM_SLACK_MIN_PRIORITY=2
+```
+
+pm counts from `0` = critical over `1` = high, `2` = medium and `3` = low to `4` = minimal. The filter passes items whose
+number is **less than or equal** to the setting. The default is `1`: medium items, which is what `pm create` makes
+without `--priority`, stay silent until you raise it.
+
+### By event type
+
+Only notify on create and close, not block:
+
+```text
+PM_SLACK_EVENTS="create,close"
+```
+
+---
+
+## Message Formats
+
+Notifications render as rich Slack **Block Kit** by default (header, a fields
+grid with item id / type / event / priority / status / author, an optional
+reason section, and a context footer). Set the format to plain `text` for
+minimal/legacy channels:
+
+```text
+export PM_SLACK_FORMAT="text"     # plain mrkdwn, no blocks
+```
+
+Per-command, the `--format blockkit|text` flag overrides the env var for
+`slack notify`, `slack test`, and `slack digest`.
+
+---
+
+## Routing (by event, type, or status)
+
+`PM_SLACK_ROUTES` is an optional JSON array of rules that send specific events,
+item types, or statuses to a different webhook and/or channel. Routing is purely
+additive — with no rules configured, behavior is unchanged.
+
+Each rule is `{ "match": "<selector>", "webhook"?: "...", "channel"?: "..." }`.
+Selectors:
+
+| Selector | Matches |
+|---|---|
+| `create` / `close` / `block` | that lifecycle event |
+| `type:<itemType>` | items of that type (case-insensitive) |
+| `status:<status>` | items in that status (case-insensitive) |
+| `*` / `all` | everything (use as a catch-all) |
+
+The **first matching rule wins**; any field a rule omits falls back to the
+default `PM_SLACK_WEBHOOK` / `PM_SLACK_CHANNEL`.
+
+```text
+export PM_SLACK_ROUTES='[
+  { "match": "block", "channel": "#urgent" },
+  { "match": "type:Bug", "webhook": "https://hooks.slack.com/services/AAA/BBB/CCC" }
+]'
+```
+
+---
+
+## Text of items
+
+Titles, reasons, names and ids are escaped before they go into a message. `List<T>` keeps its `<T>`, and an item titled
+`Warn <!channel>` notifies nobody. This also holds for the placeholders of `PM_SLACK_TEMPLATE`. The template itself,
+`--text` and the mention map are written on purpose, so their markup works.
+
+## Assignee @mentions
+
+Map a pm item's `assignee` to a Slack user (or group) id (or a human `@handle`)
+so notifications @-mention the responsible person. Set `PM_SLACK_ASSIGNEE_MAP`
+(or `PM_SLACK_MENTION_MAP`) to a comma list of `name=id` pairs:
+
+```text
+export PM_SLACK_ASSIGNEE_MAP="alice=U0123ABC,bob=@bob,team=<!subteam^S0789GHI>"
+```
+
+Mention map value forms:
+
+- A raw id (`U0123ABC`) is wrapped as `<@U0123ABC>`.
+- A plain `@handle` (e.g. `@bob`) is kept verbatim (no double-wrapping).
+- A pre-wrapped token (e.g. `<!subteam^S0789GHI>` for a group) is used verbatim.
+
+Sources & precedence (later wins for the same name):
+`PM_SLACK_ASSIGNEE_MAP` < `PM_SLACK_MENTION_MAP` < the per-command
+`--mention-map` flag. With no source set at all, output is byte-identical to
+before (no mention rendered).
+
+- Mentions auto-enable in the hook whenever the (env) map is non-empty; set
+  `PM_SLACK_MENTION_ASSIGNEE=0` to force them off.
+- For ad-hoc posts, pass an inline map without touching the environment:
+
+  ```bash
+  pm slack notify --title 'Auth epic' --on create \
+    --assignee alice --mention-map 'alice=@alice,bob=U0456DEF' --dry-run
+  ```
+
+  The resolved `@mention` appears in both the plain-text fallback and the
+  Block Kit `Assignee` field. `pm slack notify --assignee alice --mention-assignee`
+  also resolves from the env map. When no mapping exists, the raw assignee name
+  is still shown (blockkit).
+
+---
+
+## Action buttons (item / GitHub links)
+
+When a pm item carries a URL, the Block Kit notification adds an action button
+linking to it (`View on GitHub` for github.com URLs, otherwise `Open item`). The
+URL is read from the first present of these item fields: `github_url`,
+`html_url`, `url`, `source_url`, `link` (camelCase variants accepted). The
+plain-`text` format is unchanged. For ad-hoc posts:
+
+```bash
+pm slack notify --title 'Deploy' --on close --url 'https://github.com/unbraind/pm-slack/pull/3' --dry-run
+```
+
+---
+
+## Commands
+
+### `pm slack notify`
+
+Manually post a Block Kit (or text) message for an ad-hoc note.
+
+```bash
+pm slack notify --text 'Release shipped :rocket:' --dry-run
+pm slack notify --title 'Deploy done' --on close --format text --channel '#releases' --dry-run
+```
+
+Without `--dry-run`, the command posts the message and needs a webhook.
+
+### `pm slack test`
+
+Build and **print** a sample notification in the chosen format **without
+posting** — fully offline, no webhook required. Great for previewing formatting.
+
+```bash
+pm slack test --format blockkit          # rich preview
+pm slack test --format text --on close   # plain-text preview of a close event
+pm slack test --on block --json          # machine-readable payload (with global --json)
+```
+
+Flags: `--format blockkit|text`, `--on create|close|block`, `--title`,
+`--channel`, `--json`.
+
+### Attention-budgeted lifecycle delivery
+
+`pm slack coalesce` previews pending lifecycle deliveries as bounded same-item,
+same-destination bursts, independently of the tracker-state digest and periodic
+`pm-slack-standup` reports. Enable the durable outbox, set
+`PM_SLACK_COALESCE=1` on lifecycle writers, and schedule
+`pm slack coalesce --action drain --budget 5`. Routine events wait for their fixed
+window to close. Blockers and priority-0/1 events bypass both the window and the
+routine notification budget, retaining their original payloads.
+
+The typed SDK exports `planSlackCoalescing`, event/options/plan/receipt types,
+`CoalescingError`, and `SlackOutbox` planning, draining and paged evidence methods.
+Default TOON and `--json` output contain bounded evidence pages, exact totals,
+omission counts and resume cursors. Every event retains its committed revision
+and a coalescing or bypass receipt; over-budget events remain pending. Preview
+and receipt inspection need no webhook. All operations work without git.
+
+See the [complete CLI and SDK example](docs/coalescing-example.md) for opt-in,
+scheduling, refusals, pagination, transport outcomes and group reconciliation.
+[Public-tracker measurements](docs/coalescing-validation.md) record read-only
+validation and behavioral revert proofs.
+
+### `pm slack digest`
+
+Produce a single summary of recent activity (created / closed / blocked /
+in-progress) over a time window, as Block Kit or text. Requires pm CLI/SDK
+2026.10.15 or newer. Reads the complete tracker through the public SDK, including
+configured custom item types and terminal items. Unreadable or malformed records
+refuse the digest before posting, rather than silently omitting activity. Nested
+extension hooks are disabled during the observational read. Use `--dry-run` to
+preview without posting; it still requires a complete, readable tracker.
+
+```bash
+pm slack digest --days 7 --dry-run
+pm slack digest --since 2026-06-01 --format text --dry-run
+```
+
+Without `--dry-run`, the command posts the digest and needs a webhook.
+
+Flags: `--since <date>`, `--days <n>` (default 7), `--format blockkit|text`,
+`--channel`, `--webhook`, `--dry-run`, `--json`.
+
+A real (non-`--dry-run`) `slack digest` post without a configured webhook fails
+with a clear error (exit 1) rather than crashing.
+
+---
 
 ## Durable lifecycle notifications
 
 Enable the local outbox explicitly after configuring the webhook (PM CLI/SDK
 2026.10.15 or newer is required for verified history recovery):
 
-```bash
+```text
 pm slack outbox --action enable
 pm create Task "Check the release" --priority 1
 pm slack outbox --action status --limit 20 --json
@@ -87,7 +400,7 @@ Existing immediate retry/backoff for non-outbox commands is unchanged.
 
 Inspect Slack before reconciling an uncertain receipt:
 
-```bash
+```text
 pm slack outbox --action resolve --key RECEIPT_KEY --decision acknowledged
 # Only after verifying absence; explicitly retrying uncertainty can duplicate a post:
 pm slack outbox --action resolve --key RECEIPT_KEY --decision retry
@@ -100,7 +413,7 @@ do not block later healthy destinations. Restore the original routing and resolv
 with `--decision retry`, or explicitly discard the unsent receipt without claiming
 delivery:
 
-```bash
+```text
 pm slack outbox --action resolve --key RECEIPT_KEY --decision skip
 ```
 
@@ -154,303 +467,6 @@ database backend. No Slack command requires a git repository.
 
 ---
 
-## Installation
-
-```bash
-pm package install github.com/unbraind/pm-slack --global
-```
-
-Or install per-project:
-
-```bash
-pm package install github.com/unbraind/pm-slack --project
-```
-
----
-
-## Setup
-
-### 1. Create a Slack Incoming Webhook
-
-1. Go to [api.slack.com/apps](https://api.slack.com/apps) and create a new app (or use an existing one).
-2. Under **Features → Incoming Webhooks**, activate incoming webhooks.
-3. Click **Add New Webhook to Workspace** and choose a channel.
-4. Copy the webhook URL into your shell environment.
-
-### 2. Set environment variables
-
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `PM_SLACK_WEBHOOK` | Usually | — | Slack incoming webhook URL (optional if every routing rule carries its own `webhook`) |
-| `PM_SLACK_CHANNEL` | No | — | Default channel hint appended to messages (e.g. `#pm-alerts`) |
-| `PM_SLACK_MIN_PRIORITY` | No | `1` | Minimum priority to notify (1=critical, 2=high, 3=medium, 4=low) |
-| `PM_SLACK_EVENTS` | No | all events | Comma-separated list of events to notify on. Status-name aliases (`canceled`, `in_progress`, …) accepted |
-| `PM_SLACK_FORMAT` | No | `blockkit` | Default message format: `blockkit` (rich) or `text` (plain mrkdwn) |
-| `PM_SLACK_ROUTES` | No | — | JSON array of routing rules (see [Routing](#routing-by-event-type-or-status)) |
-| `PM_SLACK_ASSIGNEE_MAP` | No | — | Comma list of `name=slackId` pairs mapping assignees to Slack `@mentions`, e.g. `alice=U123,bob=U456` |
-| `PM_SLACK_MENTION_MAP` | No | — | Same format as `PM_SLACK_ASSIGNEE_MAP`; overlays it (same-name entries here win). Accepts `name=@handle` and `name=Uxxxx` forms |
-| `PM_SLACK_MENTION_ASSIGNEE` | No | auto | Set `0`/`false` to disable assignee mentions even when a map is set (auto-enabled when a mention map is non-empty) |
-
-Export them in your shell profile or `.env`:
-
-```bash
-export PM_SLACK_WEBHOOK="<slack-webhook-url>"
-export PM_SLACK_CHANNEL="#pm-alerts"
-export PM_SLACK_MIN_PRIORITY=2   # only critical + high
-export PM_SLACK_EVENTS="create,close"  # skip block notifications
-export PM_SLACK_FORMAT="text"          # plain text instead of Block Kit
-```
-
----
-
-## Event Types
-
-| Event | Trigger commands | Notes |
-|---|---|---|
-| `create` | `pm add`, `pm create`, `pm new` | Fires when a new item is created |
-| `close` | `pm close`, `pm done`, `pm complete` | Fires when an item is closed/resolved |
-| `block` | `pm update --status blocked` | Fires when an item's status changes to blocked |
-| `cancel` | `pm update --status canceled` | Fires when an item is canceled (reason read from `close_reason`) |
-| `open` | `pm update --status open` (e.g. `draft → open`) | Fires when an item is published/opened |
-| `start` | `pm claim`, `pm start-task`, `pm update --status in_progress` | Fires when work begins on an item |
-| `unblock` | `pm update --status open` from a `blocked` state | Distinguished when the result carries the prior status |
-| `reopen` | `pm update --status open` from a `closed`/`canceled` state | Distinguished when the result carries the prior status |
-
-`unblock` / `reopen` are refinements of an `open` transition: when pm's hook
-result exposes the previous status, the more specific event is used; otherwise
-the transition surfaces as `open`. Status-name aliases (`canceled`,
-`in_progress`, `reopened`, …) are accepted anywhere an event name is.
-
----
-
-## Message Format
-
-### Item created
-
-```
-*[Feature]* Auth system created 🆕
-Priority: high • Type: Feature • By: alice
-```
-
-### Item closed
-
-```
-*[Issue]* Login redirect bug closed ✅
-Reason: Fixed in commit abc123
-```
-
-### Item blocked
-
-```
-*[Epic]* Dashboard redesign is blocked 🚫
-Reason: Waiting on design approval
-```
-
-When `PM_SLACK_CHANNEL` is set, a channel hint is appended to every message:
-
-```
-*[Feature]* Auth system created 🆕
-Priority: high • Type: Feature • By: alice
-_Channel: #pm-alerts_
-```
-
----
-
-## Filtering
-
-### By priority
-
-Only notify for high-priority and above:
-
-```bash
-PM_SLACK_MIN_PRIORITY=2
-```
-
-Priority scale: `1` = critical, `2` = high, `3` = medium, `4` = low.  
-The filter passes items whose priority number is **less than or equal** to the minimum (i.e. higher priority).
-
-### By event type
-
-Only notify on create and close, not block:
-
-```bash
-PM_SLACK_EVENTS="create,close"
-```
-
----
-
-## Message Formats
-
-Notifications render as rich Slack **Block Kit** by default (header, a fields
-grid with item id / type / event / priority / status / author, an optional
-reason section, and a context footer). Set the format to plain `text` for
-minimal/legacy channels:
-
-```bash
-export PM_SLACK_FORMAT="text"     # plain mrkdwn, no blocks
-```
-
-Per-command, the `--format blockkit|text` flag overrides the env var for
-`slack notify`, `slack test`, and `slack digest`.
-
----
-
-## Routing (by event, type, or status)
-
-`PM_SLACK_ROUTES` is an optional JSON array of rules that send specific events,
-item types, or statuses to a different webhook and/or channel. Routing is purely
-additive — with no rules configured, behavior is unchanged.
-
-Each rule is `{ "match": "<selector>", "webhook"?: "...", "channel"?: "..." }`.
-Selectors:
-
-| Selector | Matches |
-|---|---|
-| `create` / `close` / `block` | that lifecycle event |
-| `type:<itemType>` | items of that type (case-insensitive) |
-| `status:<status>` | items in that status (case-insensitive) |
-| `*` / `all` | everything (use as a catch-all) |
-
-The **first matching rule wins**; any field a rule omits falls back to the
-default `PM_SLACK_WEBHOOK` / `PM_SLACK_CHANNEL`.
-
-```bash
-export PM_SLACK_ROUTES='[
-  { "match": "block", "channel": "#urgent" },
-  { "match": "type:Bug", "webhook": "https://hooks.slack.com/services/AAA/BBB/CCC" }
-]'
-```
-
----
-
-## Text of items
-
-Titles, reasons, names and ids are escaped before they go into a message. `List<T>` keeps its `<T>`, and an item titled
-`Warn <!channel>` notifies nobody. This also holds for the placeholders of `PM_SLACK_TEMPLATE`. The template itself,
-`--text` and the mention map are written on purpose, so their markup works.
-
-## Assignee @mentions
-
-Map a pm item's `assignee` to a Slack user (or group) id (or a human `@handle`)
-so notifications @-mention the responsible person. Set `PM_SLACK_ASSIGNEE_MAP`
-(or `PM_SLACK_MENTION_MAP`) to a comma list of `name=id` pairs:
-
-```bash
-export PM_SLACK_ASSIGNEE_MAP="alice=U0123ABC,bob=@bob,team=<!subteam^S0789GHI>"
-```
-
-Mention map value forms:
-
-- A raw id (`U0123ABC`) is wrapped as `<@U0123ABC>`.
-- A plain `@handle` (e.g. `@bob`) is kept verbatim (no double-wrapping).
-- A pre-wrapped token (e.g. `<!subteam^S0789GHI>` for a group) is used verbatim.
-
-Sources & precedence (later wins for the same name):
-`PM_SLACK_ASSIGNEE_MAP` < `PM_SLACK_MENTION_MAP` < the per-command
-`--mention-map` flag. With no source set at all, output is byte-identical to
-before (no mention rendered).
-
-- Mentions auto-enable in the hook whenever the (env) map is non-empty; set
-  `PM_SLACK_MENTION_ASSIGNEE=0` to force them off.
-- For ad-hoc posts, pass an inline map without touching the environment:
-
-  ```bash
-  pm slack notify --title 'Auth epic' --on create \
-    --assignee alice --mention-map 'alice=@alice,bob=U0456DEF' --dry-run
-  ```
-
-  The resolved `@mention` appears in both the plain-text fallback and the
-  Block Kit `Assignee` field. `pm slack notify --assignee alice --mention-assignee`
-  also resolves from the env map. When no mapping exists, the raw assignee name
-  is still shown (blockkit).
-
----
-
-## Action buttons (item / GitHub links)
-
-When a pm item carries a URL, the Block Kit notification adds an action button
-linking to it (`View on GitHub` for github.com URLs, otherwise `Open item`). The
-URL is read from the first present of these item fields: `github_url`,
-`html_url`, `url`, `source_url`, `link` (camelCase variants accepted). The
-plain-`text` format is unchanged. For ad-hoc posts:
-
-```bash
-pm slack notify --title 'Deploy' --on close --url 'https://github.com/unbraind/pm-slack/pull/3' --dry-run
-```
-
----
-
-## Commands
-
-### `pm slack notify`
-
-Manually post a Block Kit (or text) message for an ad-hoc note.
-
-```bash
-pm slack notify --text 'Release shipped :rocket:' --dry-run
-pm slack notify --title 'Deploy done' --on close --format text --channel '#releases'
-```
-
-### `pm slack test`
-
-Build and **print** a sample notification in the chosen format **without
-posting** — fully offline, no webhook required. Great for previewing formatting.
-
-```bash
-pm slack test --format blockkit          # rich preview
-pm slack test --format text --on close   # plain-text preview of a close event
-pm slack test --on block --json          # machine-readable payload (with global --json)
-```
-
-Flags: `--format blockkit|text`, `--on create|close|block`, `--title`,
-`--channel`, `--json`.
-
-### Attention-budgeted lifecycle delivery
-
-`pm slack coalesce` previews pending lifecycle deliveries as bounded same-item,
-same-destination bursts, independently of the tracker-state digest and periodic
-`pm-slack-standup` reports. Enable the durable outbox, set
-`PM_SLACK_COALESCE=1` on lifecycle writers, and schedule
-`pm slack coalesce --action drain --budget 5`. Routine events wait for their fixed
-window to close. Blockers and priority-0/1 events bypass both the window and the
-routine notification budget, retaining their original payloads.
-
-The typed SDK exports `planSlackCoalescing`, event/options/plan/receipt types,
-`CoalescingError`, and `SlackOutbox` planning, draining and paged evidence methods.
-Default TOON and `--json` output contain bounded evidence pages, exact totals,
-omission counts and resume cursors. Every event retains its committed revision
-and a coalescing or bypass receipt; over-budget events remain pending. Preview
-and receipt inspection need no webhook. All operations work without git.
-
-See the [complete CLI and SDK example](docs/coalescing-example.md) for opt-in,
-scheduling, refusals, pagination, transport outcomes and group reconciliation.
-[Public-tracker measurements](docs/coalescing-validation.md) record read-only
-validation and behavioral revert proofs.
-
-### `pm slack digest`
-
-Produce a single summary of recent activity (created / closed / blocked /
-in-progress) over a time window, as Block Kit or text. Requires pm CLI/SDK
-2026.10.15 or newer. Reads the complete tracker through the public SDK, including
-configured custom item types and terminal items. Unreadable or malformed records
-refuse the digest before posting, rather than silently omitting activity. Nested
-extension hooks are disabled during the observational read. Use `--dry-run` to
-preview without posting; it still requires a complete, readable tracker.
-
-```bash
-pm slack digest --days 7 --dry-run
-pm slack digest --since 2026-06-01 --format text --dry-run
-pm slack digest --days 1 --format blockkit          # real post (needs a webhook)
-```
-
-Flags: `--since <date>`, `--days <n>` (default 7), `--format blockkit|text`,
-`--channel`, `--webhook`, `--dry-run`, `--json`.
-
-A real (non-`--dry-run`) `slack digest` post without a configured webhook fails
-with a clear error (exit 1) rather than crashing.
-
----
-
 ## Webhook preflight gate
 
 The Slack-posting commands (`slack notify`, `slack digest`) run a **fail-fast
@@ -479,7 +495,7 @@ runtime treats errors thrown from a preflight override as non-fatal — enforced
 the command handlers themselves, which throw a `CommandError` that genuinely
 aborts the command.
 
-```bash
+```text
 # no webhook configured:
 pm slack notify --text 'hi'        # → error + exit 2, nothing posted
 pm slack notify --text 'hi' --dry-run   # → offline preview, exit 0
@@ -489,6 +505,9 @@ pm slack test --on close           # → offline preview, exit 0
 ---
 
 ## Error Handling
+
+Slack posts retry transient failures (`429`, `5xx`, timeouts, socket and DNS errors) with exponential backoff and honor the
+`Retry-After` header of Slack.
 
 The **lifecycle hook is best-effort** and never breaks your pm command:
 
@@ -511,7 +530,7 @@ The **`slack notify` and `slack digest` commands fail fast** on misconfiguration
 
 ## Development
 
-```bash
+```text
 npm install
 npm run build        # compile TypeScript → dist/
 npm run dev          # watch mode
@@ -560,17 +579,6 @@ content, so `reconcile` only re-greens the hash chain (no data loss) — see the
 [pm-cli merge-safety guide](https://github.com/unbraind/pm-cli/blob/main/docs/MERGE_SAFETY.md). The
 older blunt `pm history-repair --all` remains available as a lower-level primitive.
 
-
-## Certification tracker GitHub preview
-
-Install the managed extension in a fresh clone before running its read-only preview:
-
-```sh
-npx pm package install npm:pm-github@2026.10.4 --project
-npx pm github sync --repo unbraind/pm-slack --dry-run
-```
-
-The tracked managed manifest records the extension; installed files are ignored. This preview does not enable scheduled sync. See `docs/certification-2026.10.4.md` for package gates and packed real-tracker command evidence.
 
 ## Notification routing explanations
 
@@ -639,7 +647,7 @@ See the [SDK/CLI example](docs/routing-explanation-example.md) and
 Bind each alias to `default` or an existing `PM_SLACK_ROUTES` selector, then review
 the returned `binding_revision` and `plan_revision` before applying:
 
-```bash
+```text
 pm slack migrate --action bindings --json
 pm slack migrate --action bind --alias old --route default --binding-revision 0
 pm slack migrate --action bind --alias new --route close --binding-revision 1

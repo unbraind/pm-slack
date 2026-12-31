@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { close, create, init } from "@unbrained/pm-cli/sdk";
+import { close, create, init, resolvePriority } from "@unbrained/pm-cli/sdk";
 import type { AfterCommandHookContext, PreflightOverrideContext } from "@unbrained/pm-cli/sdk/authoring";
 
 import { __test__ } from "../index.ts";
@@ -1767,8 +1767,16 @@ test("afterCommand hook: unrelated command → detectEvent returns null → no p
 // priorityLabel: invalid priority number (defensive ?? "unknown")
 // ---------------------------------------------------------------------------
 
+test("priorityLabel: every priority has the name that pm gives it", () => {
+  for (const [priority, name] of ["critical", "high", "medium", "low", "minimal"].entries()) {
+    assert.equal(resolvePriority(name), priority, `pm reads ${name} as ${priority}`);
+    const text = buildTextMessage({ id: "1", title: "T", priority } as Parameters<typeof buildTextMessage>[0], "create");
+    assert.match(text, new RegExp(`Priority: ${name} `), `priority ${priority} is ${name} in the message`);
+  }
+});
+
 test("priorityLabel: out-of-range priority returns 'unknown' via defensive fallback", () => {
-  // PmItem.priority is typed Priority (1-4), but the SDK runtime can deliver
+  // PmItem.priority is typed Priority (0-4), but the SDK runtime can deliver
   // any number. This exercises the PRIORITY_LABELS[p] ?? "unknown" fallback.
   const item = { id: "1", title: "T", priority: 9 as never } as Parameters<typeof buildTextMessage>[0];
   const text = buildTextMessage(item, "create");
