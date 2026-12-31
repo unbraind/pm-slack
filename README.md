@@ -10,7 +10,7 @@ block. The demo works as `agent-a`, so the first line drops your own pm and Slac
 terminal only.
 
 ```bash
-unset PM_PATH PM_AUTHOR PM_SLACK_WEBHOOK PM_SLACK_ROUTES
+unset PM_PATH PM_AUTHOR PM_SLACK_WEBHOOK PM_SLACK_ROUTES PM_SLACK_FORMAT
 mkdir pm-slack-demo && cd pm-slack-demo &&
   pm init demo --author agent-a --defaults --agent-guidance skip &&
   pm package install npm:pm-slack --project
