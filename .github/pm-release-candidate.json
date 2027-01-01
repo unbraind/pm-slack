@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "repository": "unbraind/pm-slack",
-  "baseSha": "bd3f3d636ce33b447ffe2034374aa9afb60f8b4c",
-  "version": "2026.12.31",
-  "runId": 52913590756,
+  "baseSha": "76ac0b97481bafbfdd8d64a6a71039e75d05b2e5",
+  "version": "2027.1.1",
+  "runId": 53098662502,
   "runAttempt": 1,
   "configDigest": "19f861084767fcd1b42ece3bc60c873d40cadd652aba909211d2aaf4f1e1ede6"
 }

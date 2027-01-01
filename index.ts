@@ -2283,7 +2283,7 @@ function failedCompilationPost(error: SlackCompilationError) {
 
 export default defineExtension({
   name: "pm-slack",
-  version: "2026.12.31",
+  version: "2027.1.1",
 
   activate(api: ExtensionApi) {
     api.registerRenderer("toon", (ctx) => {
