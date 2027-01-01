@@ -47,7 +47,7 @@ const {
   SLACK_MAX_RETRY_DELAY_MS,
   sleep,
   parseRetryAfterMs,
-  isRetryableSlackError,
+  classifyOutboxSendError,
   postToSlackOnce,
   SlackHttpError,
   CommandError,
@@ -579,7 +579,7 @@ test("assertWebhookConfigured: passes on a valid --webhook flag override", () =>
   });
 });
 
-test("Slack retry helpers honor Retry-After and only retry transient failures", () => {
+test("Slack retry helpers honor Retry-After and classify uncertain delivery", () => {
   assert.equal(parseRetryAfterMs("2"), 2000);
   assert.equal(slackRetryDelayMs(0), 500);
   assert.equal(slackRetryDelayMs(3), 4000);
@@ -599,12 +599,12 @@ test("Slack retry helpers honor Retry-After and only retry transient failures", 
     119_999,
     "a legitimate wait just under the ceiling is passed through untouched",
   );
-  assert.equal(isRetryableSlackError({ status: 429 }), false, "plain objects are not treated as internal HTTP errors");
-  assert.equal(isRetryableSlackError(new SlackHttpError(429, "rate limited")), true);
-  assert.equal(isRetryableSlackError(new SlackHttpError(503, "temporary outage")), true);
-  assert.equal(isRetryableSlackError(new SlackHttpError(400, "bad webhook")), false);
-  assert.equal(isRetryableSlackError(new Error("Slack webhook request timed out after 10s")), true);
-  assert.equal(isRetryableSlackError(new Error("Slack webhook returned HTTP 400: bad webhook")), false);
+  assert.notEqual(classifyOutboxSendError({ status: 429 }), "retry", "plain objects are not treated as internal HTTP errors");
+  assert.equal(classifyOutboxSendError(new SlackHttpError(429, "rate limited")), "retry");
+  assert.equal(classifyOutboxSendError(new SlackHttpError(503, "temporary outage")), "ambiguous");
+  assert.equal(classifyOutboxSendError(new SlackHttpError(400, "bad webhook")), "rejected");
+  assert.equal(classifyOutboxSendError(new Error("Slack webhook request timed out after 10s")), "ambiguous");
+  assert.notEqual(classifyOutboxSendError(new Error("Slack webhook returned HTTP 400: bad webhook")), "retry");
 });
 
 // ---------------------------------------------------------------------------

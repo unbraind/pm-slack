@@ -7,6 +7,10 @@
 - Make the pm-slack README runnable from a fresh project ([pm-slack-readme-walk](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-readme-walk.toon))
 - Slack messages call a critical item unknown and a high item critical ([pm-slack-priority-names](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-priority-names.toon))
 
+### Dependencies
+
+- Bump jscpd ([#311](https://github.com/unbraind/pm-slack/pull/311))
+
 ## 2026.12.31 - 2026-12-31
 
 ### Fixed

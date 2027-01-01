@@ -460,8 +460,7 @@ declare class SlackHttpError extends Error {
  * The header is either a non-negative integer of seconds or an HTTP-date; this
  * returns seconds × 1000 for the numeric form, or the future offset for the
  * date form (clamped at zero so a past date yields "retry now"). An empty,
- * malformed, or negative value yields `undefined`, leaving the caller to fall
- * back to exponential backoff.
+ * malformed, or negative value yields `undefined`.
  *
  * @param header - The raw `retry-after` header, which Node may give as an array.
  * @returns The delay in milliseconds, or `undefined` when it cannot be parsed.
@@ -469,27 +468,13 @@ declare class SlackHttpError extends Error {
 declare function parseRetryAfterMs(header: string | string[] | undefined): number | undefined;
 declare function slackRetryDelayMs(attempt: number, retryAfterMs?: number): number;
 /**
- * Decide whether a failed Slack POST is worth retrying.
- *
- * Retries HTTP 429 (rate limited) and any 5xx response carried by a
- * {@link SlackHttpError}, plus the transient network errors a request can throw
- * (timeouts, resets, DNS, dropped sockets). Anything else — a 4xx client error
- * like an invalid payload — is not retried, since repeating it cannot succeed.
- *
- * @param err - The error thrown by {@link postToSlackOnce}.
- * @returns True when a retry could plausibly succeed.
- */
-declare function isRetryableSlackError(err: unknown): boolean;
-/**
  * POST a single payload to a Slack webhook URL, with no retry.
  *
  * Opens the request with the stdlib http/https module chosen by the URL scheme,
  * sends a JSON body with a 10-second timeout, and resolves on a 2xx response.
  * A non-2xx status rejects with a {@link SlackHttpError} carrying the status, a
- * snippet of the body, and the parsed `Retry-After`; a transport failure or
- * timeout rejects with a plain `Error` whose `cause` is the socket or timeout
- * error. Callers classify that cause by its code, never by text in the message,
- * because a response body can mention a DNS code after the request was sent.
+ * snippet of the body, and the parsed `Retry-After`. Transport errors retain
+ * the socket cause and whether the client had started writing the POST.
  * The single attempt is the building block {@link postToSlack} retries around.
  *
  * @param webhookUrl - The Slack incoming-webhook URL to post to.
@@ -624,18 +609,17 @@ declare function outboxFailure(error: unknown): {
     remediation: string;
 };
 /**
- * Classify one failed outbox attempt without reading the error message.
+ * Classify one failed webhook attempt for immediate and outbox delivery.
  *
  * HTTP 429 is a confirmed refusal. Other 4xx statuses are permanent. A 5xx,
- * timeout, reset or dropped response stays uncertain because Slack may already
- * have accepted the webhook. DNS and connection-refused failures are retried
- * only when the socket error's own code says the request never left; a sent
- * response body that mentions those codes cannot force a retry.
+ * post-write timeout, reset or dropped response stays uncertain because Slack
+ * may already have accepted the webhook. Transport failures before writing
+ * can be retried. Never derive retry permission from error or response text.
  *
  * @param error - Rejection from one webhook attempt.
  * @returns The durable outcome to store for that attempt.
  */
-declare function classifyOutboxSendError(error: unknown): OutboxOutcome;
+declare function classifySlackSendError(error: unknown): OutboxOutcome;
 /** Send once: 429 and pre-request socket failures stay retryable; uncertain transmission stays ambiguous. */
 declare function sendOutbox(destination: string, payload: OutboxPayload, context?: OutboxSendContext): Promise<OutboxOutcome>;
 /**
@@ -662,7 +646,7 @@ export default _default;
  */
 export declare const __test__: {
     outboxFailure: typeof outboxFailure;
-    classifyOutboxSendError: typeof classifyOutboxSendError;
+    classifyOutboxSendError: typeof classifySlackSendError;
     sendOutbox: typeof sendOutbox;
     buildItemBlockKit: typeof buildItemBlockKit;
     buildItemPayload: typeof buildItemPayload;
@@ -709,7 +693,6 @@ export declare const __test__: {
     SLACK_MAX_RETRY_DELAY_MS: number;
     sleep: typeof sleep;
     parseRetryAfterMs: typeof parseRetryAfterMs;
-    isRetryableSlackError: typeof isRetryableSlackError;
     postToSlackOnce: typeof postToSlackOnce;
     SlackHttpError: typeof SlackHttpError;
     EXIT_CODE: {

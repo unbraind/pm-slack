@@ -459,7 +459,7 @@ async function listen(t: TestContext, onRequest: http.RequestListener): Promise<
   return `http://127.0.0.1:${(server.address() as { port: number }).port}/webhook`;
 }
 
-test("pre-request transport codes stay pending and response text cannot force a retry", async (t) => {
+test("proven pre-write socket failures stay pending and bare codes cannot force a retry", async (t) => {
   const { classifyOutboxSendError, SlackHttpError, postToSlackOnce } = __test__;
   assert.equal(classifyOutboxSendError(new SlackHttpError(429, "limited")), "retry");
   assert.equal(classifyOutboxSendError(new SlackHttpError(400, "body mentions ENOTFOUND")), "rejected");
@@ -472,7 +472,7 @@ test("pre-request transport codes stay pending and response text cannot force a 
   assert.equal(classifyOutboxSendError(new Error("wrapped", { cause: { code: 429 } })), "ambiguous");
   assert.equal(classifyOutboxSendError(new Error("wrapped", { cause: { code: "ECONNRESET" } })), "ambiguous");
   for (const code of ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]) {
-    assert.equal(classifyOutboxSendError(new Error("wrapped", { cause: { code } })), "retry");
+    assert.equal(classifyOutboxSendError(new Error("wrapped", { cause: { code } })), "ambiguous");
   }
 
   let failureRequests = 0;

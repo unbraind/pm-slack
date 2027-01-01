@@ -1,0 +1,24 @@
+id: pm-slack-no-blind-resend
+title: Prevent blind Slack webhook resends
+description: Immediate webhook commands can resend a message after Slack may already have accepted it. Share delivery classification with the outbox and retry only proven pre-send failures and documented rate limits.
+type: Issue
+status: in_progress
+priority: 2
+tags: []
+created_at: "2027-01-01T02:22:16.071Z"
+updated_at: "2027-01-01T02:38:37.975Z"
+author: codex-agent
+comments[3]{created_at,author,text}:
+  "2027-01-01T02:22:24.004Z",codex-agent,Trace immediate and outbox delivery paths and preserve caller exit codes. Verify the retry boundary with local webhook servers and the packed CLI.
+  "2027-01-01T02:31:26.479Z",codex-agent,Slack documents a 429 Retry-After delay and gives no pre-acceptance guarantee for 5xx. Keep 5xx and transport failures after writing ambiguous. Immediate retries require a usable Retry-After within the wait limit or a transport failure before writing. Loopback baseline tests on main reproduced the duplicate POSTs.
+  "2027-01-01T02:38:35.650Z",codex-agent,"The PM-linked transport and outbox test group passed. Typecheck, test compilation, lint, duplication and docstring gates passed. An npm-installed tarball with an empty HOME reported delivery_uncertain after one reset, timeout or HTTP 500 POST. Notify exited 0 and digest exited 1. A 429 with Retry-After 1 produced two POSTs and HTTP 200 with a different body produced one successful POST. A full lifecycle result triggered one POST after a reset, and two outbox drains retained one ambiguous attempt. The pre-existing compact lifecycle result omission is tracked in pm-slack-compact-hook-result."
+files[4]{path,scope}:
+  index.ts,project
+  test/coverage.test.ts,project
+  test/features.test.ts,project
+  test/outbox.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  PM_TEST_DEPTH=quick PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --experimental-test-coverage --test-coverage-include=index.ts test/coverage.test.ts test/features.test.ts test/outbox.test.ts test/delivery-evidence.test.ts,project,420,codex-agent,"2027-01-01T02:31:23.692Z",local_mutation,fix/no-blind-resend
+docs[1]{path,scope}:
+  README.md,project
+body: ""
