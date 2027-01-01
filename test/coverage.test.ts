@@ -387,9 +387,21 @@ test("parseRetryAfterMs: numeric, date, array, and malformed forms", () => {
   // empty/undefined
   assert.equal(parseRetryAfterMs(undefined), undefined);
   assert.equal(parseRetryAfterMs(""), undefined);
-  // negative numeric: -1 is also a valid HTTP-date in some runtimes, so use
-  // a value that is neither a valid number nor a valid date
   assert.equal(parseRetryAfterMs("not-a-date-or-number"), undefined);
+});
+
+test("guard existing behavior: Retry-After accepts valid legacy HTTP dates", (t) => {
+  t.mock.method(Date, "now", () => Date.UTC(2000, 0, 1));
+  assert.equal(parseRetryAfterMs("Sunday, 06-Nov-94 08:49:37 GMT"), 0);
+  assert.equal(parseRetryAfterMs("Sun Nov  6 08:49:37 1994"), 0);
+});
+
+test("Retry-After reads legacy timestamps in GMT and uses the HTTP two-digit year rule", (t) => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.method(Date, "now", () => now);
+  assert.equal(parseRetryAfterMs("Fri Jan  1 00:00:03 2027"), 3000);
+  assert.equal(parseRetryAfterMs("Friday, 01-Jan-77 00:00:00 GMT"), Date.UTC(2077, 0, 1) - now);
+  assert.equal(parseRetryAfterMs("Sunday, 02-Jan-77 00:00:00 GMT"), 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -531,7 +543,7 @@ test("slack digest exits 1 with uncertain delivery after exactly one post times 
 });
 
 test("slack notify holds rate limits without a usable Retry-After", async (t) => {
-  for (const header of [undefined, "-1", "121"]) await t.test(String(header), async (t) => {
+  for (const header of [undefined, "-1", "121", "GMT 0", "May 4", "Mon, 31 Feb 2020 00:00:00 GMT"]) await t.test(String(header), async (t) => {
     const realSetTimeout = globalThis.setTimeout;
     t.mock.method(globalThis, "setTimeout", (callback: () => void, delay?: number) =>
       realSetTimeout(callback, delay === SLACK_MAX_RETRY_DELAY_MS ? 0 : delay));
@@ -729,6 +741,17 @@ test("afterCommand hook: hook error is swallowed (never throws)", async () => {
     assert.deepEqual(warnings, []);
   });
   await ext.deactivate();
+});
+
+test("guard existing behavior: an invalid route reports the configuration error before any request", async (t) => {
+  const requests = t.mock.method(http, "request");
+  const ext = await harness(t);
+  const routes = JSON.stringify([{ match: "create", webhook: "not a URL" }]);
+  await withEnvAsync({ PM_SLACK_WEBHOOK: undefined, PM_SLACK_ROUTES: routes }, async () => {
+    const lines = await captureCreateHook(ext, { item: { id: "x", title: "Synthetic message" } });
+    assert.match(lines.join("\n"), /Invalid URL\s*$/);
+    assert.equal(requests.mock.callCount(), 0);
+  });
 });
 
 // ---------------------------------------------------------------------------

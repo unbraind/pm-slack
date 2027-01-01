@@ -1334,6 +1334,9 @@ class SlackTransportError extends Error {
   }
 }
 
+/** An invalid webhook address detected before opening a request. */
+class SlackWebhookConfigurationError extends Error {}
+
 /** Uncertain webhook delivery, corresponding to an ambiguous outbox attempt. */
 class SlackUncertainDeliveryError extends Error {
   /** Stable distinction from a confirmed refusal. */
@@ -1361,11 +1364,30 @@ function parseRetryAfterMs(header: string | string[] | undefined): number | unde
   const raw = Array.isArray(header) ? header[0] : header;
   if (!raw) return undefined;
   if (/^\d+$/.test(raw)) return Number(raw) * 1000;
-  // An HTTP-date starts with a weekday. Date.parse also accepts strings like "-1".
-  if (!/^[a-z]{3}/i.test(raw)) return undefined;
-  const dateMs = Date.parse(raw);
-  if (!Number.isNaN(dateMs)) return Math.max(0, dateMs - Date.now());
-  return undefined;
+
+  const now = Date.now();
+  let date = raw;
+  const legacy = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/.exec(raw);
+  if (legacy) {
+    const [, weekday, day, month, year, time] = legacy;
+    // RFC 9110 interprets a two-digit year in the century ending 50 years from now.
+    const cutoff = new Date(now);
+    cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50);
+    let fullYear = Math.floor(cutoff.getUTCFullYear() / 100) * 100 + Number(year);
+    if (Date.parse(`${day} ${month} ${fullYear} ${time} GMT`) > cutoff.getTime()) fullYear -= 100;
+    date = `${weekday.slice(0, 3)}, ${day} ${month} ${fullYear} ${time} GMT`;
+  } else {
+    const asctime = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) ( \d|\d{2}) (\d{2}:\d{2}:\d{2}) (\d{4})$/.exec(raw);
+    if (asctime) {
+      const [, weekday, month, day, time, year] = asctime;
+      date = `${weekday}, ${day.trimStart().padStart(2, "0")} ${month} ${year} ${time} GMT`;
+    }
+  }
+  const parsed = new Date(date);
+  const dateMs = parsed.getTime();
+  // Date parsing alone also accepts invalid HTTP fields such as "May 4" and rolls over invalid days.
+  if (Number.isNaN(dateMs) || parsed.toUTCString() !== date) return undefined;
+  return Math.max(0, dateMs - now);
 }
 
 
@@ -1393,7 +1415,8 @@ function postToSlackOnce(webhookUrl: string, payload: SlackPayload, dispatched?:
   return new Promise((resolve, reject) => {
     validateSlackWirePayload(payload);
     const body = JSON.stringify(payload);
-    const parsed = new URL(webhookUrl);
+    const parsed = URL.parse(webhookUrl);
+    if (!parsed) throw new SlackWebhookConfigurationError("Invalid URL");
 
     const options: http.RequestOptions = {
       hostname: parsed.hostname,
@@ -1967,7 +1990,7 @@ class SlackRecoveryError extends OutboxError {
  * @returns The durable outcome to store for that attempt.
  */
 function classifySlackSendError(error: unknown): OutboxOutcome {
-  if (error instanceof SlackCompilationError) return "rejected";
+  if (error instanceof SlackCompilationError || error instanceof SlackWebhookConfigurationError) return "rejected";
   if (error instanceof SlackHttpError) {
     if (error.status === 429) return "retry";
     return error.status >= 400 && error.status < 500 ? "rejected" : "ambiguous";

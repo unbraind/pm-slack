@@ -599,12 +599,12 @@ test("Slack retry helpers honor Retry-After and classify uncertain delivery", ()
     119_999,
     "a legitimate wait just under the ceiling is passed through untouched",
   );
-  assert.notEqual(classifyOutboxSendError({ status: 429 }), "retry", "plain objects are not treated as internal HTTP errors");
+  assert.equal(classifyOutboxSendError({ status: 429 }), "ambiguous", "plain objects are not treated as internal HTTP errors");
   assert.equal(classifyOutboxSendError(new SlackHttpError(429, "rate limited")), "retry");
   assert.equal(classifyOutboxSendError(new SlackHttpError(503, "temporary outage")), "ambiguous");
   assert.equal(classifyOutboxSendError(new SlackHttpError(400, "bad webhook")), "rejected");
   assert.equal(classifyOutboxSendError(new Error("Slack webhook request timed out after 10s")), "ambiguous");
-  assert.notEqual(classifyOutboxSendError(new Error("Slack webhook returned HTTP 400: bad webhook")), "retry");
+  assert.equal(classifyOutboxSendError(new Error("Slack webhook returned HTTP 400: bad webhook")), "ambiguous");
 });
 
 // ---------------------------------------------------------------------------
