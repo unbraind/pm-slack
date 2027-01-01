@@ -31,6 +31,7 @@
 
 import type { ExtensionApi, ExtensionModule } from "@unbrained/pm-cli/sdk/authoring";
 import https from "node:https";
+import type { TLSSocket } from "node:tls";
 import { validateSlackWirePayload, slackCompilationToon, SlackCompilationError, SLACK_PAYLOAD_BOUNDS } from "./payload-compilation.ts";
 import type { slackCompilationSummary } from "./payload-compilation.ts";
 import { runSlackCompilationCommand } from "./payload-command.ts";
@@ -40,7 +41,7 @@ import { deriveSlackDeliveryOutcome } from "./delivery-evidence.ts";
 export { deriveSlackDeliveryOutcome } from "./delivery-evidence.ts";
 export type { SlackDeliveryEvidence, SlackDeliveryOutcome } from "./delivery-evidence.ts";
 import http from "node:http";
-import { getActiveExtensionRegistrations, getItemPath, isTimestampLiteral, listMutationEvents, locateItem, readHistorySnapshot, readLocatedItem, readSettings, normalizeStatusInputWithRegistry, replayHistoryToTarget, resolveItemTypeRegistry, resolveRuntimeStatusRegistry, verifyHistoryEntries } from "@unbrained/pm-cli/sdk";
+import { createPmCliExpectedError, getActiveExtensionRegistrations, getItemPath, isTimestampLiteral, listMutationEvents, locateItem, readHistorySnapshot, readLocatedItem, readSettings, normalizeStatusInputWithRegistry, replayHistoryToTarget, resolveItemTypeRegistry, resolveRuntimeStatusRegistry, verifyHistoryEntries } from "@unbrained/pm-cli/sdk";
 import { readCompleteItems } from "./package-types.ts";
 import { existsSync, readdirSync } from "node:fs";
 import { SlackOutbox, OutboxError, slackDestination, validateOutboxIntent, readSlackRoutingEvidence, currentOutboxSendContext, migrateSlackDestinations } from "./outbox.ts";
@@ -1322,14 +1323,39 @@ class SlackHttpError extends Error {
   }
 }
 
+/** A transport failure carrying whether the client had started writing the POST. */
+class SlackTransportError extends Error {
+  /** Whether the request failed before any HTTP bytes were handed to the socket. */
+  readonly beforeWrite: boolean;
+
+  constructor(message: string, cause: Error, beforeWrite: boolean) {
+    super(message, { cause });
+    this.beforeWrite = beforeWrite;
+  }
+}
+
+/** An invalid webhook address detected before opening a request. */
+class SlackWebhookConfigurationError extends Error {}
+
+/** Uncertain webhook delivery, corresponding to an ambiguous outbox attempt. */
+class SlackUncertainDeliveryError extends Error {
+  /** Stable distinction from a confirmed refusal. */
+  readonly code = "delivery_uncertain";
+  /** Operator guidance shared by direct posts and CLI diagnostics. */
+  static readonly guidance = "The message may have arrived. Check the channel before sending it again, or use the outbox for future lifecycle notifications.";
+
+  constructor(cause: unknown) {
+    super(`${toErrorMessage(cause)}. ${SlackUncertainDeliveryError.guidance}`, { cause });
+  }
+}
+
 /**
  * Parse a Slack `Retry-After` header value into a millisecond delay.
  *
  * The header is either a non-negative integer of seconds or an HTTP-date; this
  * returns seconds × 1000 for the numeric form, or the future offset for the
  * date form (clamped at zero so a past date yields "retry now"). An empty,
- * malformed, or negative value yields `undefined`, leaving the caller to fall
- * back to exponential backoff.
+ * malformed, or negative value yields `undefined`.
  *
  * @param header - The raw `retry-after` header, which Node may give as an array.
  * @returns The delay in milliseconds, or `undefined` when it cannot be parsed.
@@ -1337,39 +1363,17 @@ class SlackHttpError extends Error {
 function parseRetryAfterMs(header: string | string[] | undefined): number | undefined {
   const raw = Array.isArray(header) ? header[0] : header;
   if (!raw) return undefined;
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
-  const dateMs = Date.parse(raw);
-  if (!Number.isNaN(dateMs)) return Math.max(0, dateMs - Date.now());
-  return undefined;
+  if (/^\d+$/.test(raw)) return Number(raw) * 1000;
+
+  // Date.parse also accepts text such as "May 4", so only the exact HTTP date counts.
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime()) || date.toUTCString() !== raw) return undefined;
+  return Math.max(0, date.getTime() - Date.now());
 }
-
-
 
 function slackRetryDelayMs(attempt: number, retryAfterMs?: number): number {
   if (retryAfterMs !== undefined) return Math.min(SLACK_MAX_RETRY_DELAY_MS, retryAfterMs);
   return Math.min(8000, 500 * 2 ** attempt);
-}
-
-/**
- * Decide whether a failed Slack POST is worth retrying.
- *
- * Retries HTTP 429 (rate limited) and any 5xx response carried by a
- * {@link SlackHttpError}, plus the transient network errors a request can throw
- * (timeouts, resets, DNS, dropped sockets). Anything else — a 4xx client error
- * like an invalid payload — is not retried, since repeating it cannot succeed.
- *
- * @param err - The error thrown by {@link postToSlackOnce}.
- * @returns True when a retry could plausibly succeed.
- */
-function isRetryableSlackError(err: unknown): boolean {
-  if (err instanceof SlackHttpError) {
-    return err.status === 429 || err.status >= 500;
-  }
-  if (err instanceof Error) {
-    return /timed out|ECONNRESET|EAI_AGAIN|ENOTFOUND|socket hang up/i.test(err.message);
-  }
-  return false;
 }
 
 /**
@@ -1378,10 +1382,8 @@ function isRetryableSlackError(err: unknown): boolean {
  * Opens the request with the stdlib http/https module chosen by the URL scheme,
  * sends a JSON body with a 10-second timeout, and resolves on a 2xx response.
  * A non-2xx status rejects with a {@link SlackHttpError} carrying the status, a
- * snippet of the body, and the parsed `Retry-After`; a transport failure or
- * timeout rejects with a plain `Error` whose `cause` is the socket or timeout
- * error. Callers classify that cause by its code, never by text in the message,
- * because a response body can mention a DNS code after the request was sent.
+ * snippet of the body, and the parsed `Retry-After`. Transport errors retain
+ * the socket cause and whether the client had started writing the POST.
  * The single attempt is the building block {@link postToSlack} retries around.
  *
  * @param webhookUrl - The Slack incoming-webhook URL to post to.
@@ -1392,7 +1394,8 @@ function postToSlackOnce(webhookUrl: string, payload: SlackPayload, dispatched?:
   return new Promise((resolve, reject) => {
     validateSlackWirePayload(payload);
     const body = JSON.stringify(payload);
-    const parsed = new URL(webhookUrl);
+    const parsed = URL.parse(webhookUrl);
+    if (!parsed) throw new SlackWebhookConfigurationError("Invalid URL");
 
     const options: http.RequestOptions = {
       hostname: parsed.hostname,
@@ -1405,16 +1408,18 @@ function postToSlackOnce(webhookUrl: string, payload: SlackPayload, dispatched?:
       },
     };
 
-    const request = parsed.protocol === "http:" ? http.request : https.request;
+    const secure = parsed.protocol !== "http:";
+    const request = secure ? https.request : http.request;
     const proof = currentOutboxSendContext();
     (dispatched ?? proof?.requestDispatched)?.();
+    let writing = false;
     const req = request(options, (res) => {
       let data = "";
       res.on("data", (chunk: Buffer) => {
         data += chunk.toString();
       });
       res.on("error", (err: Error) => {
-        reject(new Error(`Slack webhook response failed: ${err.message}`, { cause: err }));
+        reject(new SlackTransportError(`Slack webhook response failed: ${err.message}`, err, false));
       });
       res.on("end", () => {
         // A ClientRequest response always carries statusCode; the `undefined`
@@ -1432,50 +1437,56 @@ function postToSlackOnce(webhookUrl: string, payload: SlackPayload, dispatched?:
       });
     });
 
-    req.on("error", (err: Error) => {
-      reject(new Error(`Slack webhook request failed: ${err.message}`, { cause: err }));
-    });
-
-    req.setTimeout(10_000, () => {
+    const timeout = () => {
       req.destroy(new Error("Slack webhook request timed out after 10s"));
+    };
+    const connectTimeout = setTimeout(timeout, 10_000);
+    req.once("close", () => clearTimeout(connectTimeout));
+    req.on("error", (err: Error) => {
+      reject(new SlackTransportError(`Slack webhook request failed: ${err.message}`, err, !writing));
     });
+    req.setTimeout(10_000, timeout);
 
-    req.write(body);
-    req.end();
+    // Keep HTTP bytes off the socket until TCP is connected and TLS is verified.
+    // Once end() starts writing, a socket failure cannot prove non-delivery.
+    const write = () => {
+      clearTimeout(connectTimeout);
+      writing = true;
+      req.end(body);
+    };
+    req.once("socket", (socket) => {
+      if (secure && !req.reusedSocket && !(socket as TLSSocket).authorized) socket.once("secureConnect", write);
+      // A synchronous DNS failure can clear connecting before the socket is assigned.
+      else if (!socket.remoteAddress) socket.once("connect", write);
+      else write();
+    });
   });
 }
 
 /**
- * POST a payload to Slack, retrying transient failures up to twice.
+ * POST a payload to Slack, retrying confirmed non-delivery up to twice.
  *
- * Wraps {@link postToSlackOnce}: on a {@link isRetryableSlackError} it sleeps
- * for the server's `Retry-After` (when given) or an exponential backoff, then
- * retries — at most two retries after the initial attempt. A 4xx client error
- * or an exhausted retry budget re-throws the last error so the caller can
- * surface it; the final attempt's error is always re-thrown when all retries
- * fail.
+ * Back off for pre-write transport failures. For rate limits, wait the full
+ * Retry-After or surface the refusal when the wait cannot be honored.
  *
  * @param webhookUrl - The Slack incoming-webhook URL to post to.
  * @param payload - The Slack message payload to send.
+ * @param attempt - How many attempts failed before this one.
  * @returns Resolves once a post attempt succeeds.
  */
-async function postToSlack(webhookUrl: string, payload: SlackPayload): Promise<void> {
+async function postToSlack(webhookUrl: string, payload: SlackPayload, attempt = 0): Promise<void> {
   const maxRetries = 2;
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      await postToSlackOnce(webhookUrl, payload);
-      return;
-    } catch (err: unknown) {
-      lastErr = err;
-      if (attempt >= maxRetries || !isRetryableSlackError(err)) break;
-      const retryAfterMs = err instanceof SlackHttpError ? err.retryAfterMs : undefined;
-      await sleep(slackRetryDelayMs(attempt, retryAfterMs));
-    }
+  try {
+    return await postToSlackOnce(webhookUrl, payload);
+  } catch (err: unknown) {
+    const outcome = classifySlackSendError(err);
+    if (outcome === "ambiguous") throw new SlackUncertainDeliveryError(err);
+    if (attempt >= maxRetries || outcome !== "retry") throw err;
+    const retryAfterMs = err instanceof SlackHttpError ? err.retryAfterMs : undefined;
+    if (err instanceof SlackHttpError && (retryAfterMs === undefined || retryAfterMs > SLACK_MAX_RETRY_DELAY_MS)) throw err;
+    await sleep(slackRetryDelayMs(attempt, retryAfterMs));
+    return postToSlack(webhookUrl, payload, attempt + 1);
   }
-  // The loop runs at least once, and postToSlackOnce rejects only with a
-  // SlackHttpError or the Error node:https emits, so lastErr is an Error here.
-  throw lastErr;
 }
 
 // ---------------------------------------------------------------------------
@@ -1946,28 +1957,24 @@ class SlackRecoveryError extends OutboxError {
 }
 
 /**
- * Classify one failed outbox attempt without reading the error message.
+ * Classify one failed webhook attempt for immediate and outbox delivery.
  *
  * HTTP 429 is a confirmed refusal. Other 4xx statuses are permanent. A 5xx,
- * timeout, reset or dropped response stays uncertain because Slack may already
- * have accepted the webhook. DNS and connection-refused failures are retried
- * only when the socket error's own code says the request never left; a sent
- * response body that mentions those codes cannot force a retry.
+ * post-write timeout, reset or dropped response stays uncertain because Slack
+ * may already have accepted the webhook. Transport failures before writing
+ * can be retried. Never derive retry permission from error or response text.
  *
  * @param error - Rejection from one webhook attempt.
  * @returns The durable outcome to store for that attempt.
  */
-function classifyOutboxSendError(error: unknown): OutboxOutcome {
-  if (error instanceof SlackCompilationError) return "rejected";
+function classifySlackSendError(error: unknown): OutboxOutcome {
+  if (error instanceof SlackCompilationError || error instanceof SlackWebhookConfigurationError) return "rejected";
   if (error instanceof SlackHttpError) {
     if (error.status === 429) return "retry";
     return error.status >= 400 && error.status < 500 ? "rejected" : "ambiguous";
   }
-  const cause = error instanceof Error ? error.cause : undefined;
-  if (cause === null || typeof cause !== "object" || !("code" in cause)) return "ambiguous";
-  const code = cause.code;
-  if (typeof code !== "string" || (code !== "ENOTFOUND" && code !== "EAI_AGAIN" && code !== "ECONNREFUSED")) return "ambiguous";
-  return "retry";
+  if (error instanceof SlackTransportError) return error.beforeWrite ? "retry" : "ambiguous";
+  return "ambiguous";
 }
 
 /** Send once: 429 and pre-request socket failures stay retryable; uncertain transmission stays ambiguous. */
@@ -1979,7 +1986,7 @@ async function sendOutbox(destination: string, payload: OutboxPayload, context?:
     await postToSlackOnce(target.webhookUrl, payload, proof?.requestDispatched, proof?.responseConfirmed);
     return "acknowledged";
   } catch (error) {
-    return classifyOutboxSendError(error);
+    return classifySlackSendError(error);
   }
 }
 
@@ -2745,7 +2752,7 @@ export default defineExtension({
             if (err instanceof SlackCompilationError) return failedCompilationPost(err);
             const message = toErrorMessage(err);
             console.error(`[pm-slack] Slack post failed (continuing): ${message}`);
-            return { posted: false, error: message };
+            return { posted: false, error: message, ...(err instanceof SlackUncertainDeliveryError ? { code: err.code } : {}) };
           }
 
           return { posted: true, event, channel: effectiveChannel, thread_ts: threadTs };
@@ -2915,8 +2922,14 @@ export default defineExtension({
             await postToSlack(webhookUrl, payload);
           } catch (err) {
             if (err instanceof SlackCompilationError) return failedCompilationPost(err);
-            const message = toErrorMessage(err);
-            throw new CommandError(`Failed to post digest to Slack: ${message}`, EXIT_CODE.GENERIC_FAILURE);
+            const message = `Failed to post digest to Slack: ${toErrorMessage(err)}`;
+            if (err instanceof SlackUncertainDeliveryError) {
+              throw createPmCliExpectedError(message, {
+                exitCode: EXIT_CODE.GENERIC_FAILURE,
+                context: { code: err.code, required: "Verify whether the digest arrived before retrying." },
+              });
+            }
+            throw new CommandError(message, EXIT_CODE.GENERIC_FAILURE);
           }
 
           return { posted: true, format, channel, thread_ts: threadTs, counts: summary.counts, total: summary.total, window: label };
@@ -2937,7 +2950,7 @@ export default defineExtension({
  */
 export const __test__ = {
   outboxFailure,
-  classifyOutboxSendError,
+  classifyOutboxSendError: classifySlackSendError,
   sendOutbox,
   buildItemBlockKit,
   buildItemPayload,
@@ -2983,7 +2996,6 @@ export const __test__ = {
   SLACK_MAX_RETRY_DELAY_MS,
   sleep,
   parseRetryAfterMs,
-  isRetryableSlackError,
   postToSlackOnce,
   SlackHttpError,
   EXIT_CODE,

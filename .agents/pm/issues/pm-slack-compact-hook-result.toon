@@ -1,0 +1,11 @@
+id: pm-slack-compact-hook-result
+title: Handle compact create results in the Slack lifecycle hook
+description: "Reproduced on main and the resend fix with pm CLI 2026.12.30 in an isolated npm-installed project. Default and JSON pm create results carry id, status, and changed_field_count without item or items. The Slack hook reports that it could not extract the item and makes zero POSTs. With --no-changed-fields the hook receives the full item and posts to the loopback sink. With the outbox enabled a later explicit drain recovers the missed event. Investigate authoritative item lookup for compact mutation results without changing the CLI result schema."
+type: Issue
+status: open
+priority: 2
+tags: []
+created_at: "2027-01-01T02:38:33.411Z"
+updated_at: "2027-01-01T02:38:33.411Z"
+author: codex-agent
+body: ""

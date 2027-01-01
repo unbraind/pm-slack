@@ -15,6 +15,7 @@ import { capturingWebhook, closeWebhook, listenWebhook, localWebhook } from "./s
 
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -386,8 +387,6 @@ test("parseRetryAfterMs: numeric, date, array, and malformed forms", () => {
   // empty/undefined
   assert.equal(parseRetryAfterMs(undefined), undefined);
   assert.equal(parseRetryAfterMs(""), undefined);
-  // negative numeric: -1 is also a valid HTTP-date in some runtimes, so use
-  // a value that is neither a valid number nor a valid date
   assert.equal(parseRetryAfterMs("not-a-date-or-number"), undefined);
 });
 
@@ -429,17 +428,22 @@ test("postToSlackOnce: 500 response with Retry-After date header", async () => {
 // postToSlack (retry loop): tested through slack notify command handler
 // ---------------------------------------------------------------------------
 
-test("postToSlack retries on 429 then succeeds via slack notify command", async () => {
+test("guard existing behavior: slack notify honors 429 Retry-After then succeeds", async () => {
   let calls = 0;
-  const server = http.createServer((_req, res) => {
-    calls++;
-    if (calls === 1) {
-      res.writeHead(429, { "retry-after": "0" });
-      res.end("rate_limited");
-    } else {
-      res.writeHead(200);
-      res.end("ok");
-    }
+  let limitedAt = 0;
+  const server = http.createServer((req, res) => {
+    req.resume().once("end", () => {
+      calls++;
+      if (calls === 1) {
+        limitedAt = performance.now();
+        res.writeHead(429, { "retry-after": "1" });
+        res.end("rate_limited");
+      } else {
+        assert.ok(performance.now() - limitedAt >= 950, "wait the requested second");
+        res.writeHead(200);
+        res.end("ok");
+      }
+    });
   });
   await notifyThrough(server, "Hello", (result) => {
     assert.equal(result.handled, true);
@@ -448,15 +452,115 @@ test("postToSlack retries on 429 then succeeds via slack notify command", async 
   });
 });
 
-test("postToSlack exhausts retries on persistent 500 and re-throws", async () => {
-  const server = http.createServer((_req, res) => {
-    res.writeHead(500);
-    res.end("error");
+test("slack notify holds a sent 500 as uncertain after exactly one post", async () => {
+  let posts = 0;
+  const server = http.createServer((req, res) => {
+    req.resume().once("end", () => {
+      posts++;
+      res.writeHead(500, { "retry-after": "0" });
+      res.end("error");
+    });
   });
   await notifyThrough(server, "Hello", (result) => {
     // Notify handles network failure and returns posted:false.
     assertPosted(result, false);
     assert.ok((result.result as { error: string }).error);
+    assert.equal(posts, 1);
+    assert.equal(result.errorCode, "delivery_uncertain");
+    assert.match((result.result as { error: string }).error, /message may have arrived.*check the channel.*outbox/i);
+  });
+});
+
+test("slack notify retries a refused connection without delivering a post", async (t) => {
+  const port = await getUnusedPort();
+  const requests = t.mock.method(http, "request");
+  const ext = await harness(t);
+  const result = await runJson(ext, "slack notify", { text: "Hello", webhook: localWebhook(port) });
+  assertPosted(result, false);
+  assert.equal(result.exitCode, undefined);
+  assert.equal(result.errorCode, undefined);
+  assert.match((result.result as { error: string }).error, /ECONNREFUSED/);
+  assert.equal(requests.mock.callCount(), 3, "the loopback listener was closed before all three attempts");
+});
+
+test("slack notify retries TLS failure and timeout before writing the POST", async (t) => {
+  for (const stall of [false, true]) await t.test(stall ? "handshake timeout" : "handshake rejected", async (t) => {
+    const realSetTimeout = globalThis.setTimeout;
+    t.mock.method(globalThis, "setTimeout", (callback: () => void, delay?: number) =>
+      realSetTimeout(callback, delay === 10_000 ? 150 : delay));
+    let connections = 0;
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", (bytes) => {
+        assert.doesNotMatch(bytes.toString("latin1"), /POST \/hook/);
+        connections++;
+        if (stall) socket.setTimeout(500, () => socket.end("not a TLS handshake"));
+        else socket.end("not a TLS handshake");
+      });
+    });
+    await new Promise<void>((ready) => { server.listen(0, "127.0.0.1", ready); });
+    t.after(() => new Promise<void>((done) => { server.close(() => done()); }));
+    const ext = await harness(t);
+    const port = (server.address() as net.AddressInfo).port;
+    const result = await runJson(ext, "slack notify", { text: "Hello", webhook: `https://127.0.0.1:${port}/hook` });
+    assertPosted(result, false);
+    assert.equal(result.errorCode, undefined);
+    assert.equal(connections, 3);
+    if (stall) assert.match((result.result as { error: string }).error, /timed out/);
+  });
+});
+
+test("slack digest exits 1 with uncertain delivery after exactly one post times out", async (t) => {
+  let posts = 0;
+  const server = http.createServer((req) => {
+    req.resume().once("end", () => { posts++; });
+  });
+  const port = await listenWebhook(server, t);
+  const pmRoot = await makeTempPmRoot(t);
+  const ext = await harness(t);
+  await assert.rejects(runJson(ext, "slack digest", { webhook: localWebhook(port) }, pmRoot), (error: unknown) => {
+    assert.equal(posts, 1);
+    assert.ok(error instanceof Error);
+    assert.equal((error as Error & { exitCode: number }).exitCode, 1);
+    assert.equal((error as Error & { code: string }).code, "delivery_uncertain");
+    assert.match(error.message, /Failed to post digest to Slack:.*message may have arrived.*check the channel.*outbox/i);
+    return true;
+  });
+});
+
+test("slack notify holds rate limits without a usable Retry-After", async (t) => {
+  for (const header of [undefined, "-1", "121", "GMT 0", "May 4", "Mon, 31 Feb 2020 00:00:00 GMT"]) await t.test(String(header), async (t) => {
+    const realSetTimeout = globalThis.setTimeout;
+    t.mock.method(globalThis, "setTimeout", (callback: () => void, delay?: number) =>
+      realSetTimeout(callback, delay === SLACK_MAX_RETRY_DELAY_MS ? 0 : delay));
+    let posts = 0;
+    const server = http.createServer((req, res) => {
+      req.resume().once("end", () => {
+        posts++;
+        if (posts === 1) {
+          res.writeHead(429, header === undefined ? {} : { "retry-after": header });
+        }
+        res.end("synthetic");
+      });
+    });
+    await notifyThrough(server, "Hello", (result) => {
+      assertPosted(result, false);
+      assert.equal(posts, 1);
+    });
+  });
+});
+
+test("guard existing behavior: slack notify accepts 200 with other response text", async () => {
+  let posts = 0;
+  const server = http.createServer((req, res) => {
+    req.resume().once("end", () => {
+      posts++;
+      res.end("some other text");
+    });
+  });
+  await notifyThrough(server, "Hello", (result) => {
+    assert.deepEqual(result.result, { posted: true, event: "create", channel: undefined, thread_ts: undefined });
+    assert.equal(posts, 1);
   });
 });
 
@@ -623,6 +727,17 @@ test("afterCommand hook: hook error is swallowed (never throws)", async () => {
     assert.deepEqual(warnings, []);
   });
   await ext.deactivate();
+});
+
+test("guard existing behavior: an invalid route reports the configuration error before any request", async (t) => {
+  const requests = t.mock.method(http, "request");
+  const ext = await harness(t);
+  const routes = JSON.stringify([{ match: "create", webhook: "not a URL" }]);
+  await withEnvAsync({ PM_SLACK_WEBHOOK: undefined, PM_SLACK_ROUTES: routes }, async () => {
+    const lines = await captureCreateHook(ext, { item: { id: "x", title: "Synthetic message" } });
+    assert.match(lines.join("\n"), /Invalid URL\s*$/);
+    assert.equal(requests.mock.callCount(), 0);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1383,24 +1498,25 @@ test("slack notify: human-mode filtered notification logs to stderr", async () =
 });
 
 // ---------------------------------------------------------------------------
-// postToSlack: retries a non-HTTP retryable error (socket hang up)
+// postToSlack: a reset after the sink saw headers is uncertain
 // ---------------------------------------------------------------------------
 
-test("postToSlack retries on socket hang up then succeeds via slack notify", async () => {
+test("slack notify holds a reset after headers even if a second post would succeed", async () => {
   let calls = 0;
   const server = http.createServer((req, res) => {
     calls++;
     if (calls === 1) {
-      // Destroy the socket immediately → "socket hang up" (retryable)
+      // The sink received headers and may already have the rest of the POST.
       req.socket.destroy();
     } else {
       res.writeHead(200);
       res.end("ok");
     }
   });
-  await notifyThrough(server, "Retry me", (result) => {
-    assertPosted(result, true);
-    assert.ok(calls >= 2, "first attempt failed, second succeeded");
+  await notifyThrough(server, "Send once", (result) => {
+    assertPosted(result, false);
+    assert.equal(calls, 1);
+    assert.equal(result.errorCode, "delivery_uncertain");
   });
 });
 
@@ -1459,16 +1575,24 @@ test("postToSlackOnce: timeout fires on a server that never responds", async () 
 });
 
 // ---------------------------------------------------------------------------
-// postToSlack: all retries fail with non-HTTP error → re-throws last error
+// postToSlack: a reset after the sink received the body is uncertain
 // ---------------------------------------------------------------------------
 
-test("postToSlack exhausts retries on persistent socket hang up", async () => {
+test("slack notify warns and never resends when the sink resets after reading the body", async () => {
+  let posts = 0;
   const server = http.createServer((req) => {
-    req.socket.destroy(); // Always hang up
+    req.resume().once("end", () => {
+      posts++;
+      req.socket.destroy();
+    });
   });
   await notifyThrough(server, "Will fail", (result) => {
     assertPosted(result, false);
     assert.ok((result.result as { error: string }).error);
+    assert.equal(posts, 1);
+    assert.equal(result.exitCode, undefined);
+    assert.equal(result.errorCode, "delivery_uncertain");
+    assert.match((result.result as { error: string }).error, /message may have arrived.*check the channel.*outbox/i);
   });
 });
 

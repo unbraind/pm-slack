@@ -399,7 +399,9 @@ stops the current drain. The next drain tries fewer-attempt
 intents first, so one refused destination cannot block every other notification.
 A crash leaves `sending` visible. Uncertain states are never automatically resent
 because incoming webhooks provide no transactional exactly-once guarantee.
-Existing immediate retry/backoff for non-outbox commands is unchanged.
+Immediate posts follow the same delivery classification. When delivery is
+uncertain, check the channel before sending again. Enable the outbox for future
+lifecycle notifications if you need durable receipts to reconcile.
 
 Inspect Slack before reconciling an uncertain receipt:
 
@@ -509,8 +511,12 @@ pm slack test --on close           # → offline preview, exit 0
 
 ## Error Handling
 
-Slack posts retry transient failures (`429`, `5xx`, timeouts, socket and DNS errors) with exponential backoff and honor the
-`Retry-After` header of Slack.
+Immediate posts retry connection failures that occur before the POST is written,
+including DNS, connection refusal, and TLS handshake failures. They retry HTTP
+`429` after the webhook's `Retry-After` delay when it is valid and at most two
+minutes. A `5xx`, dropped response, or timeout after the POST starts can leave
+delivery uncertain. The CLI reports `delivery_uncertain` in JSON. The message
+may have arrived, so check the channel before sending it again.
 
 The **lifecycle hook is best-effort** and never breaks your pm command:
 
