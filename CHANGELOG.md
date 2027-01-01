@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Prevent blind Slack webhook resends ([pm-slack-no-blind-resend](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-no-blind-resend.toon))
 - Make the pm-slack README runnable from a fresh project ([pm-slack-readme-walk](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-readme-walk.toon))
 - Slack messages call a critical item unknown and a high item critical ([pm-slack-priority-names](https://github.com/unbraind/pm-slack/blob/main/.agents/pm/issues/pm-slack-priority-names.toon))
 

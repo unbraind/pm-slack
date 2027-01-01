@@ -2,12 +2,17 @@ id: pm-slack-no-blind-resend
 title: Prevent blind Slack webhook resends
 description: Immediate webhook commands can resend a message after Slack may already have accepted it. Share delivery classification with the outbox and retry only proven pre-send failures and documented rate limits.
 type: Issue
-status: in_progress
+status: closed
 priority: 2
 tags: []
 created_at: "2027-01-01T02:22:16.071Z"
-updated_at: "2027-01-01T02:50:23.774Z"
+updated_at: "2027-01-01T02:58:27.275Z"
+closed_at: "2027-01-01T02:58:27.256Z"
+completed_at: "2027-01-01T02:58:27.256Z"
 author: codex-agent
+resolution: One function classifies failed posts for the immediate commands and the outbox.
+expected_result: No second post when Slack may have the message.
+actual_result: One post after a reset and after HTTP 500.
 comments[5]{created_at,author,text}:
   "2027-01-01T02:22:24.004Z",codex-agent,Trace immediate and outbox delivery paths and preserve caller exit codes. Verify the retry boundary with local webhook servers and the packed CLI.
   "2027-01-01T02:31:26.479Z",codex-agent,Slack documents a 429 Retry-After delay and gives no pre-acceptance guarantee for 5xx. Keep 5xx and transport failures after writing ambiguous. Immediate retries require a usable Retry-After within the wait limit or a transport failure before writing. Loopback baseline tests on main reproduced the duplicate POSTs.
@@ -23,4 +28,5 @@ tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
   PM_TEST_DEPTH=quick PM_TELEMETRY_DISABLED=1 PM_SENTRY_DISABLED=1 node --test --experimental-test-coverage --test-coverage-include=index.ts test/coverage.test.ts test/features.test.ts test/outbox.test.ts test/delivery-evidence.test.ts,project,420,codex-agent,"2027-01-01T02:31:23.692Z",local_mutation,fix/no-blind-resend
 docs[1]{path,scope}:
   README.md,project
+close_reason: "A break, a timeout or a 5xx answer after the message was written is one post with the code delivery_uncertain and the advice to check the channel. Only failures before the first byte and HTTP 429 with a usable Retry-After are repeated. Packed build: one post where 2026.12.31 sends three."
 body: ""

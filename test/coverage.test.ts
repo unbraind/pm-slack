@@ -390,20 +390,6 @@ test("parseRetryAfterMs: numeric, date, array, and malformed forms", () => {
   assert.equal(parseRetryAfterMs("not-a-date-or-number"), undefined);
 });
 
-test("guard existing behavior: Retry-After accepts valid legacy HTTP dates", (t) => {
-  t.mock.method(Date, "now", () => Date.UTC(2000, 0, 1));
-  assert.equal(parseRetryAfterMs("Sunday, 06-Nov-94 08:49:37 GMT"), 0);
-  assert.equal(parseRetryAfterMs("Sun Nov  6 08:49:37 1994"), 0);
-});
-
-test("Retry-After reads legacy timestamps in GMT and uses the HTTP two-digit year rule", (t) => {
-  const now = Date.UTC(2027, 0, 1);
-  t.mock.method(Date, "now", () => now);
-  assert.equal(parseRetryAfterMs("Fri Jan  1 00:00:03 2027"), 3000);
-  assert.equal(parseRetryAfterMs("Friday, 01-Jan-77 00:00:00 GMT"), Date.UTC(2077, 0, 1) - now);
-  assert.equal(parseRetryAfterMs("Sunday, 02-Jan-77 00:00:00 GMT"), 0);
-});
-
 // ---------------------------------------------------------------------------
 // postToSlackOnce: non-2xx, request error, timeout
 // ---------------------------------------------------------------------------

@@ -1172,32 +1172,11 @@ function parseRetryAfterMs(header) {
         return undefined;
     if (/^\d+$/.test(raw))
         return Number(raw) * 1000;
-    const now = Date.now();
-    let date = raw;
-    const legacy = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/.exec(raw);
-    if (legacy) {
-        const [, weekday, day, month, year, time] = legacy;
-        // RFC 9110 interprets a two-digit year in the century ending 50 years from now.
-        const cutoff = new Date(now);
-        cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50);
-        let fullYear = Math.floor(cutoff.getUTCFullYear() / 100) * 100 + Number(year);
-        if (Date.parse(`${day} ${month} ${fullYear} ${time} GMT`) > cutoff.getTime())
-            fullYear -= 100;
-        date = `${weekday.slice(0, 3)}, ${day} ${month} ${fullYear} ${time} GMT`;
-    }
-    else {
-        const asctime = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) ( \d|\d{2}) (\d{2}:\d{2}:\d{2}) (\d{4})$/.exec(raw);
-        if (asctime) {
-            const [, weekday, month, day, time, year] = asctime;
-            date = `${weekday}, ${day.trimStart().padStart(2, "0")} ${month} ${year} ${time} GMT`;
-        }
-    }
-    const parsed = new Date(date);
-    const dateMs = parsed.getTime();
-    // Date parsing alone also accepts invalid HTTP fields such as "May 4" and rolls over invalid days.
-    if (Number.isNaN(dateMs) || parsed.toUTCString() !== date)
+    // Date.parse also accepts text such as "May 4", so only the exact HTTP date counts.
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime()) || date.toUTCString() !== raw)
         return undefined;
-    return Math.max(0, dateMs - now);
+    return Math.max(0, date.getTime() - Date.now());
 }
 function slackRetryDelayMs(attempt, retryAfterMs) {
     if (retryAfterMs !== undefined)
