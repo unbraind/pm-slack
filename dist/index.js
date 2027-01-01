@@ -1280,26 +1280,25 @@ function postToSlackOnce(webhookUrl, payload, dispatched, confirmed) {
  *
  * @param webhookUrl - The Slack incoming-webhook URL to post to.
  * @param payload - The Slack message payload to send.
+ * @param attempt - How many attempts failed before this one.
  * @returns Resolves once a post attempt succeeds.
  */
-async function postToSlack(webhookUrl, payload) {
+async function postToSlack(webhookUrl, payload, attempt = 0) {
     const maxRetries = 2;
-    for (let attempt = 0;; attempt++) {
-        try {
-            await postToSlackOnce(webhookUrl, payload);
-            return;
-        }
-        catch (err) {
-            const outcome = classifySlackSendError(err);
-            if (outcome === "ambiguous")
-                throw new SlackUncertainDeliveryError(err);
-            if (attempt >= maxRetries || outcome !== "retry")
-                throw err;
-            const retryAfterMs = err instanceof SlackHttpError ? err.retryAfterMs : undefined;
-            if (err instanceof SlackHttpError && (retryAfterMs === undefined || retryAfterMs > SLACK_MAX_RETRY_DELAY_MS))
-                throw err;
-            await sleep(slackRetryDelayMs(attempt, retryAfterMs));
-        }
+    try {
+        return await postToSlackOnce(webhookUrl, payload);
+    }
+    catch (err) {
+        const outcome = classifySlackSendError(err);
+        if (outcome === "ambiguous")
+            throw new SlackUncertainDeliveryError(err);
+        if (attempt >= maxRetries || outcome !== "retry")
+            throw err;
+        const retryAfterMs = err instanceof SlackHttpError ? err.retryAfterMs : undefined;
+        if (err instanceof SlackHttpError && (retryAfterMs === undefined || retryAfterMs > SLACK_MAX_RETRY_DELAY_MS))
+            throw err;
+        await sleep(slackRetryDelayMs(attempt, retryAfterMs));
+        return postToSlack(webhookUrl, payload, attempt + 1);
     }
 }
 /**
